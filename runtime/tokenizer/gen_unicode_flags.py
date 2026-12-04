@@ -1,6 +1,7 @@
 """Generates unicode_flags.h: the code point classes the pre-tokenizers need (letter,
-number, whitespace), as sorted ranges, from llama.cpp's src/unicode-data.cpp, so the
-generated tokenizer classifies every code point exactly as the reference does.
+number, whitespace), as sorted ranges, and llama.cpp's lower case map (used by the
+soprano pre-tokenizer only), from llama.cpp's src/unicode-data.cpp, so the generated
+tokenizer classifies and lower cases every code point exactly as the reference does.
 
 usage: python gen_unicode_flags.py <llama.cpp checkout> > unicode_flags.h
 
@@ -66,3 +67,13 @@ print("};\nstatic const uint8_t m_uc_class[M_UC_N_RANGES] = {")
 for i in range(0, len(ranges), 32):
     print("    " + ", ".join(str(v) for _, v in ranges[i : i + 32]) + ",")
 print("};")
+assert lower == sorted(lower) and len({a for a, _ in lower}) == len(lower), "lower case map must be sorted and unique"
+print(f"""/* llama.cpp unicode_map_lowercase: code point -> lower case, sorted by code point,
+ * {len(lower)} pairs; unicode_tolower is a binary search over it. Only the soprano
+ * pre-tokenizer (M_TOK_PRE 4) lower cases. */
+#if defined(M_TOK_PRE) && M_TOK_PRE == 4
+#define M_UC_N_LOWER {len(lower)}
+static const uint32_t m_uc_lower[M_UC_N_LOWER][2] = {{""")
+for i in range(0, len(lower), 6):
+    print("    " + ", ".join(f"{{0x{a:x}, 0x{b:x}}}" for a, b in lower[i : i + 6]) + ",")
+print("};\n#endif")

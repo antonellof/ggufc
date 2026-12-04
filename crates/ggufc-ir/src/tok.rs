@@ -1,17 +1,23 @@
 //! Tokenizer IR: the GGUF tokenizer turned into the tables the generated C tokenizer
 //! (runtime/tokenizer/bpe.c) reads, plus the rendered chat template.
 //!
-//! Supported: byte level BPE (`tokenizer.ggml.model = gpt2`) with the `smollm` or
-//! `qwen2` pre-tokenizer, and ChatML chat templates. Anything else is a hard error.
+//! Supported: byte level BPE (`tokenizer.ggml.model = gpt2`) with the `smollm`,
+//! `qwen2` or `llama-bpe` pre-tokenizer and ChatML or Llama 3 chat templates, and the
+//! `soprano` pre-tokenizer (BPE over raw UTF-8 characters, no chat template). Anything
+//! else is a hard error.
 //!
 //! Tables (little endian, placed in weights.bin by `plan_weights`):
 //!   tok_offsets u32[vocab + 1]  byte offsets of each token's bytes in tok_bytes
 //!   tok_bytes   u8[]            raw bytes of every token (byte level decoding undone)
 //!   tok_kind    u8[vocab]       0 normal, 1 control, 2 user defined, 3 other (unused, unknown)
-//!   tok_byte    u32[256]        token of each single byte, 0xFFFFFFFF if none (dropped)
+//!   tok_byte    u32[256]        token of each single byte, 0xFFFFFFFF if none (dropped);
+//!                               soprano: token of each ASCII character (index < 128)
 //!   tok_merges  u32[slots][4]   open addressing hash: (left, right, rank, result);
 //!                               empty slot has left = 0xFFFFFFFF
-//!   tok_special u32[n]          control and user defined tokens, longest text first
+//!   tok_special u32[n]          the tokens cut out of text before BPE, longest text
+//!                               first: user defined tokens, and control tokens whose
+//!                               text occurs in a chat piece (only chat pieces are
+//!                               tokenized with control tokens)
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -27,6 +33,11 @@ pub enum PreTok {
     /// llama.cpp LLAMA_VOCAB_PRE_TYPE_LLAMA3 (`llama-bpe`): the Qwen2 rule with numbers in
     /// runs of up to three, and ignore_merges (a piece that is a token is not merged).
     Llama3,
+    /// llama.cpp LLAMA_VOCAB_PRE_TYPE_SOPRANO: whitespace runs become one space, text is
+    /// lower cased (unicode_tolower), every \p{N} alone, then runs of \s, of
+    /// [\p{L}\p{N}_] and of anything else; BPE over raw UTF-8 characters (no byte
+    /// level mapping), a final symbol that is not a token becomes the unknown token.
+    Soprano,
 }
 
 impl PreTok {
@@ -35,6 +46,7 @@ impl PreTok {
             PreTok::Smollm => 1,
             PreTok::Qwen2 => 2,
             PreTok::Llama3 => 3,
+            PreTok::Soprano => 4,
         }
     }
 }
@@ -59,6 +71,8 @@ pub struct TokIr {
     pub pre: PreTok,
     pub vocab: u32,
     pub eos: u32,
+    /// Unknown token (soprano only, else 0).
+    pub unk: u32,
     pub chat: Chat,
     pub offsets: Vec<u32>,
     pub bytes: Vec<u8>,
@@ -217,7 +231,8 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         Some("smollm") => PreTok::Smollm,
         Some("qwen2") => PreTok::Qwen2,
         Some("llama-bpe") => PreTok::Llama3,
-        other => return Err(format!("pre-tokenizer {other:?} is not supported (supported: smollm, qwen2, llama-bpe)")),
+        Some("soprano") => PreTok::Soprano,
+        other => return Err(format!("pre-tokenizer {other:?} is not supported (supported: smollm, qwen2, llama-bpe, soprano)")),
     };
     if t.add_eos == Some(true) {
         return Err("tokenizers that add EOS are not supported".into());
@@ -230,6 +245,12 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         return Err(format!("EOS id {eos} out of range"));
     }
 
+    let raw = pre == PreTok::Soprano; // token text is raw UTF-8, no byte level mapping
+    let unk = match (raw, t.unk_id) {
+        (false, _) => 0,
+        (true, Some(u)) if u < vocab => u,
+        (true, _) => return Err("soprano tokenizer without a valid unknown token".into()),
+    };
     let b2c = byte_to_char();
     let c2b: HashMap<char, u8> = b2c.iter().enumerate().map(|(b, c)| (*c, b as u8)).collect();
     let mut ids: HashMap<&str, u32> = HashMap::with_capacity(n);
@@ -250,7 +271,7 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         kind.push(k);
         // normal tokens: undo the byte level mapping; a token with a character outside
         // the mapping can never come out of BPE, keep its text for detokenizing
-        let decoded: Option<Vec<u8>> = if k == KIND_NORMAL { s.chars().map(|c| c2b.get(&c).copied()).collect() } else { None };
+        let decoded: Option<Vec<u8>> = if k == KIND_NORMAL && !raw { s.chars().map(|c| c2b.get(&c).copied()).collect() } else { None };
         bytes.extend(decoded.unwrap_or_else(|| s.as_bytes().to_vec()));
     }
     offsets.push(u32::try_from(bytes.len()).map_err(|_| "token bytes over 4 GiB")?);
@@ -259,7 +280,21 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
     // tokens, checked below); llama.cpp then looks up each UTF-8 byte of its stand-in
     // character as a one byte token, finds none, and drops it. Check that it finds none.
     let mut byte_token = Vec::with_capacity(256);
-    for c in &b2c {
+    if raw {
+        // a symbol is one character; the C side looks up ASCII ones in this table and
+        // takes every other one for a symbol without a token
+        byte_token = vec![u32::MAX; 256];
+        for (i, s) in t.tokens.iter().enumerate() {
+            let mut cs = s.chars();
+            if let (Some(c), None) = (cs.next(), cs.next()) {
+                if !c.is_ascii() {
+                    return Err(format!("token {i} {s:?} is one non ASCII character; not supported"));
+                }
+                byte_token[c as usize] = i as u32;
+            }
+        }
+    }
+    for c in b2c.iter().filter(|_| !raw) {
         let s = c.to_string();
         match ids.get(s.as_str()) {
             Some(id) => byte_token.push(*id),
@@ -299,15 +334,22 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         merges[h as usize * 4..h as usize * 4 + 4].copy_from_slice(&[l, r, rank, res]);
     }
 
-    let mut special: Vec<u32> = (0..vocab).filter(|&i| matches!(kind[i as usize], KIND_CONTROL | KIND_USER)).collect();
+    let chat = match (t.chat_template.as_deref(), raw) {
+        (Some(template), _) => chat_from_template(template, &ids)?,
+        // a speech model: no conversation, every chat piece is empty
+        (None, true) => Chat { system: String::new(), user: String::new(), assistant: String::new(), end: String::new(), default_system: String::new(), eot: eos, trim: false },
+        (None, false) => return Err("tokenizer has no chat template".into()),
+    };
+
     let len = |i: u32| offsets[i as usize + 1] - offsets[i as usize];
+    let text = |i: u32| &bytes[offsets[i as usize] as usize..offsets[i as usize + 1] as usize];
+    let pieces = [&chat.system, &chat.user, &chat.assistant, &chat.end, &chat.default_system];
+    let in_chat = |i: u32| pieces.iter().any(|p| !text(i).is_empty() && p.as_bytes().windows(text(i).len()).any(|w| w == text(i)));
+    let mut special: Vec<u32> = (0..vocab).filter(|&i| kind[i as usize] == KIND_USER || (kind[i as usize] == KIND_CONTROL && in_chat(i))).collect();
     special.sort_by(|&a, &b| len(b).cmp(&len(a)).then(a.cmp(&b)));
     if special.iter().any(|&i| len(i) == 0) {
         return Err("a special token has empty text".into());
     }
-
-    let template = t.chat_template.as_deref().ok_or("tokenizer has no chat template")?;
-    let chat = chat_from_template(template, &ids)?;
     // add_bos: llama.cpp puts BOS before the text; m_tokenize never adds it, so it is
     // only supported when the chat pieces that open every conversation start with it
     if t.add_bos == Some(true) {
@@ -340,7 +382,7 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         }
     }
 
-    Ok(TokIr { pre, vocab, eos, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
+    Ok(TokIr { pre, vocab, eos, unk, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
 }
 
 fn le(v: &[u32]) -> Vec<u8> {
@@ -367,6 +409,7 @@ impl TokIr {
             ("M_TOK_PRE", self.pre.c_id()),
             ("M_TOK_EOS", self.eos.into()),
             ("M_TOK_EOT", self.chat.eot.into()),
+            ("M_TOK_UNK", self.unk.into()),
             ("M_TOK_MERGE_MASK", (self.merges.len() / 4 - 1) as i64),
             ("M_TOK_N_SPECIAL", self.special.len() as i64),
             ("M_TOK_VOCAB_MASK", self.vocab_hash.len().max(1) as i64 - 1),
@@ -448,6 +491,45 @@ mod tests {
         // bytes of a normal token are raw bytes: 'Ġ' is the space byte
         let sp = t.byte_token[b' ' as usize] as usize;
         assert_eq!(&t.bytes[t.offsets[sp] as usize..t.offsets[sp + 1] as usize], b" ");
+    }
+
+    #[test]
+    fn soprano_is_raw_text_without_chat() {
+        let mut tokens: Vec<String> = ["[UNK]", "[TEXT]", "[START]", "[STOP]", " ", "a", "b", "é"].map(String::from).to_vec();
+        tokens.push("ab".into());
+        let mut types = vec![3, 3, 3, 3, 1, 1, 1, 1, 1];
+        let t = Tokenizer {
+            model: "gpt2".into(),
+            pre: Some("soprano".into()),
+            tokens: tokens.clone(),
+            token_types: Some(types.clone()),
+            scores: None,
+            merges: vec!["a b".into()],
+            bos_id: Some(3),
+            eos_id: Some(3),
+            unk_id: Some(0),
+            pad_id: Some(3),
+            add_bos: None,
+            add_eos: None,
+            chat_template: None,
+        };
+        // one non ASCII character token: the C side has no table for it
+        assert!(build(&t).unwrap_err().contains("non ASCII"));
+        let mut t = t;
+        t.tokens[7] = "cd".into();
+        let x = build(&t).unwrap();
+        assert_eq!(x.unk, 0);
+        assert_eq!((x.byte_token[b'a' as usize], x.byte_token[b' ' as usize], x.byte_token[b'c' as usize]), (5, 4, u32::MAX));
+        assert_eq!(lookup(&x, 5, 6), Some((0, 8)));
+        // raw text, not byte level: ' ' is stored as itself
+        assert_eq!(&x.bytes[x.offsets[4] as usize..x.offsets[5] as usize], b" ");
+        // no chat template: empty pieces, nothing to cut out, EOT is EOS
+        assert!(x.special.is_empty() && x.chat.user.is_empty() && x.chat.eot == 3);
+        types[1] = 4; // a user defined token is still cut out
+        t.token_types = Some(types);
+        assert_eq!(build(&t).unwrap().special, vec![1]);
+        t.unk_id = None;
+        assert!(build(&t).unwrap_err().contains("unknown token"));
     }
 
     #[test]

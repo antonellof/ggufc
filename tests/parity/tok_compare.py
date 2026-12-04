@@ -39,6 +39,8 @@ HAND = [
     "<|im_start|>", "<|im_end|>", "<|endoftext|>", "text <|im_start|>user\nhi<|im_end|> more",
     "<tool_call>x</tool_call>", "<think>", "<|fim_prefix|>", "<file_sep>", "<reponame>",
     "\x01\x02\x03\x04\x05\x06\x07", "\x7f", "\x1b[31mred\x1b[0m",
+    # case folding and whitespace runs (soprano lower cases and collapses whitespace)
+    "İstanbul", "İ", "HELLO World", "ǅemal", "ẞtraße", "ΣΊΣΥΦΟΣ", "ⅫⅰⅡ", "Ⓐⓑ", "__init__ x_1", "a\u2003\u3000 b\x1c\x1fc", "[STOP][TEXT]hi[START]",
 ]
 
 # invalid UTF-8 byte sequences, given as bytes
@@ -102,6 +104,12 @@ def main():
 
     # chat template, rendered by jinja2 from the GGUF
     r = gguf.GGUFReader(a.gguf)
+    if "tokenizer.chat_template" not in r.fields:  # a speech model: no conversation
+        print("chat template: none in the GGUF, skipped")
+        print("PASS" if not bad else "FAIL")
+        if a.json:
+            pathlib.Path(a.json).write_text(json.dumps({"gguf": pathlib.Path(a.gguf).name, "cases": len(cases), "tokens": n_tok, "differ": len(bad), "pass": not bad}, indent=1) + "\n")
+        sys.exit(0 if not bad else 1)
     f = r.fields["tokenizer.chat_template"]
     template = bytes(f.parts[f.data[0]]).decode()
     env = jinja2.Environment(trim_blocks=False, lstrip_blocks=False)
