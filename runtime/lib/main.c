@@ -24,6 +24,9 @@
  *
  *   model -i [n_gen]   chat: questions from stdin as one conversation, streamed, with a
  *                      prompt on a terminal (-I: plus ids and CRC, for tests)
+ *   model -V <feats.f32> <out.pcm>   (with a speech decoder) frames of M_DIM floats
+ *                      through m_voice_push one by one, then m_voice_end; writes the
+ *                      float32 PCM (M_VOICE_RATE Hz)
  * LOGITS_DUMP build:
  *   model <ids-file> <n_prompt> <out.logits> [out.hidden]
  *     Evaluates the first n_prompt ids as one m_eval call, then every remaining id
@@ -653,6 +656,39 @@ static int run_tui(void) {
 }
 #endif
 
+#if defined(M_VOICE) && !defined(LOGITS_DUMP)
+static m_voice voice;
+
+/* -V: feature frames -> PCM, streamed through the decoder. */
+static int run_voice(const char *in_path, const char *out_path) {
+    static float frame[M_DIM], pcm[M_VOICE_MAX_PUSH > M_VOICE_MAX_END ? M_VOICE_MAX_PUSH : M_VOICE_MAX_END];
+    FILE *in = fopen(in_path, "rb"), *out = fopen(out_path, "wb");
+    long total = 0;
+    int n;
+    if (!in || !out) {
+        fprintf(stderr, "cannot open %s or %s\n", in_path, out_path);
+        return 1;
+    }
+    const double t0 = now_ms();
+    m_voice_init(&voice);
+    while (fread(frame, sizeof(float), M_DIM, in) == M_DIM) {
+        n = m_voice_push(&voice, frame, pcm, (int)(sizeof pcm / sizeof pcm[0]));
+        if (n < 0 || fwrite(pcm, sizeof(float), (size_t)n, out) != (size_t)n) return 1;
+        total += n;
+    }
+    n = m_voice_end(&voice, pcm, (int)(sizeof pcm / sizeof pcm[0]));
+    if (n < 0 || fwrite(pcm, sizeof(float), (size_t)n, out) != (size_t)n) {
+        fprintf(stderr, "voice decode failed (%d)\n", n);
+        return 1;
+    }
+    total += n;
+    fclose(in);
+    fclose(out);
+    fprintf(stderr, "%ld samples (%.2f s of audio) in %.1f ms\n", total, (double)total / M_VOICE_RATE, now_ms() - t0);
+    return 0;
+}
+#endif
+
 #ifdef LOGITS_DUMP
 static FILE *dump_file, *hidden_file;
 static float last_hidden[M_DIM];
@@ -693,6 +729,9 @@ int main(int argc, char **argv) {
     const double t0 = now_ms();
     start_workers();
     if (argc == 3 && argv[1][0] == '-' && (argv[1][1] == 't' || argv[1][1] == 'c') && !argv[1][2]) return run_cases(argv[2], argv[1][1] == 'c');
+#if defined(M_VOICE) && !defined(LOGITS_DUMP)
+    if (argc == 4 && strcmp(argv[1], "-V") == 0) return run_voice(argv[2], argv[3]);
+#endif
 #ifndef LOGITS_DUMP
     if (argc >= 3 && argv[1][0] == '-' && (argv[1][1] == 'p' || argv[1][1] == 'H') && !argv[1][2])
         return run_chat(argv[2], argc > 3 ? atoi(argv[3]) : 256, argv[1][1] == 'H');

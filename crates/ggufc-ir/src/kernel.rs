@@ -214,6 +214,9 @@ pub struct KernelIr {
     pub tok: Option<crate::tok::TokIr>,
     /// Byte offsets of the tokenizer tables in weights.bin, by table name; set by `plan_weights`.
     pub tok_offsets: Vec<(&'static str, u64)>,
+    /// Speech decoder (`add_voice`); its weights and tables go into weights.bin after the
+    /// tokenizer's.
+    pub voice: Option<crate::voc::VocIr>,
     pub prologue: Vec<Call>,
     pub layer: Vec<Call>,
     pub head: Vec<Call>,
@@ -568,6 +571,7 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
         rope_offsets: None,
         tok: None,
         tok_offsets: vec![],
+        voice: None,
         prologue,
         layer,
         head,
@@ -806,6 +810,19 @@ pub fn plan_weights(mut k: KernelIr) -> Result<KernelIr, String> {
             off += data.len() as u64;
         }
     }
+    if let Some(v) = &mut k.voice {
+        for w in &mut v.weights {
+            off = off.div_ceil(al) * al;
+            w.plane.offset = Some(off);
+            off += w.plane.bytes;
+        }
+        let table = u64::from(v.hp.n_fft) * 4;
+        let hann = off.div_ceil(al) * al;
+        let cos = (hann + table).div_ceil(al) * al;
+        let sin = (cos + table).div_ceil(al) * al;
+        v.table_offsets = Some((hann, cos, sin));
+        off = sin + table;
+    }
     let total = off.div_ceil(al) * al;
     k.weights_bytes = Some(total);
     k.weights_external = total >= LINK_LIMIT;
@@ -815,6 +832,16 @@ pub fn plan_weights(mut k: KernelIr) -> Result<KernelIr, String> {
 /// Largest weights.bin that `.incbin` links: assemblers keep a section's size in 32 bits
 /// (Apple's silently wraps it: a 4.95 GB file became 0.66 GB of data).
 pub const LINK_LIMIT: u64 = 1 << 32;
+
+/// Attaches the speech decoder (built by `voc::lower`); it must take frames of the
+/// model's width.
+pub fn add_voice(mut k: KernelIr, v: crate::voc::VocIr) -> Result<KernelIr, String> {
+    if v.hp.n_in != k.hp.dim {
+        return Err(format!("voice decoder takes frames of {}, the model's dim is {}", v.hp.n_in, k.hp.dim));
+    }
+    k.voice = Some(v);
+    Ok(k)
+}
 
 /// Attaches the tokenizer (built by `tok::build`); its tables go into weights.bin.
 pub fn add_tokenizer(mut k: KernelIr, tok: crate::tok::TokIr) -> Result<KernelIr, String> {

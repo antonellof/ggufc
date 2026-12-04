@@ -15,6 +15,10 @@ use target::Target;
 const USAGE: &str = "usage:
   ggufc inspect <model.gguf> [--all-keys | --tensors-tsv]
   ggufc convert <model.gguf> --target <profile.toml> --ctx <n> -o <dir> [--cores <n>] [--dump-ir <pass>]
+                [--mmproj <decoder.gguf> [--voice-chunk <rows>]]
+      --mmproj adds the speech decoder of a TTS model (Soprano's mmproj GGUF):
+      m_voice_* turns the model's hidden states into PCM; --voice-chunk <rows>
+      (default 32, a multiple of 4) trades first-audio latency for speed
       --cores overrides the profile's cores (matmuls split over n cores)
   ggufc build   <dir> [--dump] [--freestanding]
   ggufc verify  <dir> --tag f32|q8_0|q4_k_m [--ref <refdir>] [--json <file>] [--freestanding]
@@ -196,7 +200,7 @@ fn opts(args: &[String], with_value: &[&str], bools: &[&str]) -> Result<(Vec<Str
 }
 
 fn convert(args: &[String]) -> Result<(), String> {
-    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores"], &[])?;
+    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk"], &[])?;
     let [gguf_path] = pos.as_slice() else { return Err(format!("convert takes one GGUF file\n{USAGE}")) };
     let tpath = o.get("--target").ok_or("convert needs --target")?;
     let ctx: u32 = o.get("--ctx").ok_or("convert needs --ctx")?.parse().map_err(|_| "--ctx must be a positive integer")?;
@@ -250,6 +254,23 @@ fn convert(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     k = kernel::add_tokenizer(k, tok)?;
+    let voice_g = match o.get("--mmproj") {
+        Some(p) => Some(Gguf::open(p).map_err(|e| format!("{p}: {e}"))?),
+        None => None,
+    };
+    if let Some(vg) = &voice_g {
+        let vm = ggufc_ir::voc::check(ggufc_arch::build_voice(vg)?, k.hp.dim)?;
+        let chunk = match o.get("--voice-chunk") {
+            Some(c) => c.parse().map_err(|_| format!("--voice-chunk {c}: not a number"))?,
+            None => VOICE_CHUNK,
+        };
+        let v = ggufc_ir::voc::lower(vm, tgt.isa, chunk)?;
+        if dump == Some("voice") {
+            print!("{}", v.dump());
+            return Ok(());
+        }
+        k = kernel::add_voice(k, v)?;
+    }
     k = kernel::plan_weights(k).map_err(|e| format!("plan_weights: {e}"))?;
     if dump == Some("plan_weights") {
         print!("{}", k.dump());
@@ -270,7 +291,7 @@ fn convert(args: &[String]) -> Result<(), String> {
     }
     if let (Some(img), Some(ram)) = (&tgt.image, tgt.ram_bytes) {
         // load offset + weights + model context + a stack per core; code and tables come on top
-        let need = (img.load_addr - img.ram_base) + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty()));
+        let need = (img.load_addr - img.ram_base) + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty()));
         if need > ram {
             return Err(format!("target {}: the image needs at least {need} bytes of RAM, ram_bytes is {ram}", tgt.name));
         }
@@ -279,7 +300,7 @@ fn convert(args: &[String]) -> Result<(), String> {
     // alignment), 2 MiB aligned; the weights must fit in RAM there too
     if let (Some(img), Some(ram)) = (tgt.image.as_mut(), tgt.ram_bytes) {
         const MIB2: u64 = 2 << 20;
-        let end = img.load_addr + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty())) + (32 << 20);
+        let end = img.load_addr + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty())) + (32 << 20);
         img.initrd_addr = end.div_ceil(MIB2) * MIB2;
         if img.initrd_addr + k.weights_bytes.unwrap_or(0) > img.ram_base + ram {
             return Err(format!("target {}: no room for the weights as initrd above the image in ram_bytes {ram}", tgt.name));
@@ -289,7 +310,7 @@ fn convert(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let wpath = out_dir.join("weights.bin");
     let mut w = std::io::BufWriter::new(std::fs::File::create(&wpath).map_err(|e| format!("{}: {e}", wpath.display()))?);
-    let (n, crc) = ggufc_pack::pack(&g, &k, &mut w)?;
+    let (n, crc) = ggufc_pack::pack(&g, voice_g.as_ref(), &k, &mut w)?;
     std::io::Write::flush(&mut w).map_err(|e| e.to_string())?;
 
     let source = std::path::Path::new(gguf_path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -312,12 +333,24 @@ fn convert(args: &[String]) -> Result<(), String> {
             std::fs::write(&p, scr).map_err(|e| format!("{}: {e}", p.display()))?;
         }
     }
-    let ram = k.ctx_bytes();
+    let ram = k.ctx_bytes() + voice_bytes(&k);
     println!("{} -> {} ({}, ctx {ctx}, {} layers, {} core{})", gguf_path, out_dir.display(), tgt.name, k.hp.n_layer, tgt.cores, if tgt.cores == 1 { "" } else { "s" });
     println!("  RAM     {} bytes ({}), sizeof(m_ctx): KV cache {} + activations {}", ram, mib(ram), mib(k.kv.bytes), mib(k.arena_bytes()));
+    if let Some(v) = &k.voice {
+        println!("  voice   sizeof(m_voice) {} ({} Hz, chunk {} rows: first audio after {} frames)", mib(v.state_bytes()), v.hp.rate, v.chunk, v.chunk / v.hp.upscale);
+    }
     println!("  weights {} bytes ({}) in .rodata, crc32 {crc:08x}", n, mib(n));
     println!("  kernels {}", k.kernels_used().into_iter().collect::<Vec<_>>().join(" "));
     Ok(())
+}
+
+/// Rows of the speech decoder's streaming chunk: 8 frames (32 rows) between audio
+/// outputs, weights read once per chunk.
+const VOICE_CHUNK: u32 = 32;
+
+/// Bytes of the speech decoder state (m_voice), 0 without one.
+fn voice_bytes(k: &ggufc_ir::kernel::KernelIr) -> u64 {
+    k.voice.as_ref().map_or(0, ggufc_ir::voc::VocIr::state_bytes)
 }
 
 fn build(args: &[String]) -> Result<(), String> {

@@ -19,6 +19,8 @@ const RT_C: &str = include_str!("../../../runtime/platform/rt.c");
 const RT_H: &str = include_str!("../../../runtime/platform/rt.h");
 const TOKENIZER_C: &str = include_str!("../../../runtime/tokenizer/bpe.c");
 const UNICODE_FLAGS_H: &str = include_str!("../../../runtime/tokenizer/unicode_flags.h");
+const VOICE_H: &str = include_str!("../../../runtime/voice/voice.h");
+const VOCOS_C: &str = include_str!("../../../runtime/voice/vocos.c");
 
 /// C string literal; bytes outside printable ASCII as three digit octal escapes.
 fn c_string(s: &str) -> String {
@@ -440,8 +442,35 @@ void m_logits_hook(int32_t pos, const float *logits);
 void m_hidden_hook(int32_t pos, const float *hidden); /* M_DIM floats */
 #endif
 
-#endif
 "#;
+    if let Some(v) = &k.voice {
+        let vh = &v.hp;
+        h += "\n/* Speech decoder: frames of M_DIM in, f32 PCM out (see m_voice_push) */\n#define M_VOICE 1\n";
+        for (name, val) in [
+            ("M_VOICE_RATE", vh.rate),
+            ("M_VOICE_CHUNK", v.chunk),
+            ("M_VOICE_MAX_PUSH", v.max_push),
+            ("M_VOICE_MAX_END", v.max_end),
+            ("V_IN", vh.n_in),
+            ("V_D", vh.dim),
+            ("V_FF", vh.ff),
+            ("V_NBLK", vh.n_block),
+            ("V_K", vh.kernel),
+            ("V_H", vh.halo()),
+            ("V_NFFT", vh.n_fft),
+            ("V_HOP", vh.hop),
+            ("V_UP", vh.upscale),
+            ("V_NOUT", vh.n_out()),
+            ("V_CHUNK", v.chunk),
+            ("V_ROWS", v.rows),
+            ("V_SCR", v.scratch),
+        ] {
+            let _ = writeln!(h, "#define {name} {val}");
+        }
+        let _ = writeln!(h, "#define V_EPS {:e}f", vh.eps);
+        h += VOICE_H;
+    }
+    h += "\n#endif\n";
 
     // ---- model.c ----
     let mut c = banner.clone();
@@ -546,6 +575,32 @@ void m_hidden_hook(int32_t pos, const float *hidden); /* M_DIM floats */
     }
     c += "}\n\n";
     c += API_C;
+    if let Some(v) = &k.voice {
+        c += "\n/* ---- speech decoder ---- */\n/* byte offsets of its weights and tables in weights.bin */\n";
+        let _ = writeln!(c, "#define V_MATMUL {}", v.matmul);
+        let mut done = std::collections::BTreeSet::new();
+        for w in &v.weights {
+            let name = format!("V_W_{}", w.key.to_uppercase());
+            match w.layer {
+                None => {
+                    let _ = writeln!(c, "#define {name} {}UL", w.plane.offset.ok_or("emit: voice weights not planned")?);
+                }
+                Some(_) if done.insert(name.clone()) => {
+                    let offs: Vec<String> = (0..v.hp.n_block)
+                        .map(|l| {
+                            v.weights.iter().find(|x| x.key == w.key && x.layer == Some(l)).and_then(|x| x.plane.offset).map(|o| format!("{o}UL")).ok_or_else(|| format!("emit: voice {} missing in block {l}", w.key))
+                        })
+                        .collect::<Result<_, _>>()?;
+                    let _ = writeln!(c, "static const unsigned long {name}[V_NBLK] = {{{}}};", offs.join(", "));
+                }
+                Some(_) => {}
+            }
+        }
+        let (hn, co, si) = v.table_offsets.ok_or("emit: voice tables not planned")?;
+        let _ = writeln!(c, "#define V_HANN {hn}UL\n#define V_COS {co}UL\n#define V_SIN {si}UL");
+        let _ = writeln!(c, "typedef char m_voice_ram_is_exact[sizeof(m_voice) == {}UL ? 1 : -1];\n", v.state_bytes());
+        c += VOCOS_C;
+    }
 
     // ---- Makefile ----
     let mk = format!(

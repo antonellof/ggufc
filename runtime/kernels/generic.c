@@ -82,6 +82,51 @@ static inline void k_headnorm_generic(float *x, const float *w, int heads, int d
     for (int h = 0; h < heads; h++) k_rmsnorm_generic(x + h * d, x + h * d, w, d, eps);
 }
 
+/* ---- speech decoder (Vocos) ---- */
+
+/* y = (x - mean) / sqrt(var + eps) * w + b over n values (ggml_norm, then ggml_mul and
+ * ggml_add); mean and variance summed in double. In place safe. */
+static inline void k_layernorm_generic(float *y, const float *x, const float *w, const float *b, int n, float eps) {
+    double s = 0.0, q = 0.0;
+    for (int i = 0; i < n; i++) s += x[i];
+    const float mean = (float)(s / n);
+    for (int i = 0; i < n; i++) {
+        const float d = x[i] - mean;
+        q += (double)d * d;
+    }
+    const float scale = 1.0f / sqrtf((float)(q / n) + eps);
+    for (int i = 0; i < n; i++) {
+        const float t = (x[i] - mean) * scale;
+        const float u = t * w[i];
+        y[i] = u + b[i];
+    }
+}
+
+/* In place GELU with erf (ggml_gelu_erf): 0.5 x (1 + erf(x / sqrt 2)). */
+static inline void k_gelu_erf_generic(float *x, int n) {
+    for (int i = 0; i < n; i++) {
+        const float xi = x[i];
+        const float e = erff(xi * 0.70710678118654752440f);
+        x[i] = 0.5f * xi * (1.0f + e);
+    }
+}
+
+/* Depthwise convolution over time of n channels, k taps w[c * k + j] (fp16), centred on
+ * row xc: tap j reads row xc + (j - k/2) * n, only for lo <= j < hi (other rows are the
+ * zero padding). As ggml_conv_1d_dw: input values rounded to fp16, the exact products
+ * summed in double, then + b[c]. */
+static inline void k_dwconv_f16_generic(float *y, const float *xc, int lo, int hi, const uint16_t *w, const float *b, int k, int n) {
+    for (int c = 0; c < n; c++) {
+        double s = 0.0;
+        for (int j = lo; j < hi; j++) {
+            const float xv = k_f16_to_f32(k_f32_to_f16(xc[(long)(j - k / 2) * n + c]));
+            s += (double)(xv * k_f16_to_f32(w[c * k + j]));
+        }
+        const float r = (float)s;
+        y[c] = r + b[c];
+    }
+}
+
 static inline void k_add_generic(float *y, const float *x, int n) {
     for (int i = 0; i < n; i++) y[i] += x[i];
 }

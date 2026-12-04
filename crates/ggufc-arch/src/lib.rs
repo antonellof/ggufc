@@ -194,6 +194,78 @@ pub fn build(g: &Gguf, ctx: u32) -> Result<Model, String> {
     })
 }
 
+/// The speech decoder of a TTS model, from its `mmproj` GGUF (llama.cpp's `clip`
+/// file with a generation audio part). Only Soprano's Vocos decoder
+/// (`clip.gen.audio.projector_type = soprano`) is supported; its n_fft comes from the
+/// head, and hop, upscale and sample rate are the SopranoDecoder defaults that
+/// llama.cpp also fixes in code (they are not in the GGUF).
+pub fn build_voice(g: &Gguf) -> Result<ggufc_ir::voc::VocModel, String> {
+    let arch = g.architecture().map_err(|e| e.to_string())?;
+    if arch != "clip" {
+        return Err(format!("voice decoder: general.architecture is '{arch}', expected 'clip' (an mmproj file)"));
+    }
+    let pre = "clip.gen.audio.";
+    let ty = g.get_str(&format!("{pre}projector_type")).map_err(|e| format!("voice decoder: {e}"))?;
+    if ty != "soprano" {
+        return Err(format!("voice decoder: projector type '{ty}' is not supported (supported: soprano)"));
+    }
+    let u = |k: &str| g.get_u32(&format!("{pre}{k}")).map_err(|e| e.to_string());
+    let n_block = u("block_count")?;
+    let head = g.tensor_info("a.gen.wav.output.weight").ok_or("voice decoder: tensor 'a.gen.wav.output.weight' is missing")?;
+    let n_out = *head.dims.get(1).ok_or("voice decoder: output.weight is not 2D")?;
+    let dw = g.tensor_info("a.gen.wav.up.blk.0.dwconv.weight").ok_or("voice decoder: tensor 'a.gen.wav.up.blk.0.dwconv.weight' is missing")?;
+    let hp = ggufc_ir::voc::VocHp {
+        n_in: u("projection_dim")?,
+        dim: u("embedding_length")?,
+        ff: u("feed_forward_length")?,
+        n_block,
+        kernel: dw.dims[0] as u32,
+        eps: g.get_f32(&format!("{pre}attention.layer_norm_epsilon")).map_err(|e| e.to_string())?,
+        n_fft: u32::try_from(n_out.checked_sub(2).ok_or("voice decoder: head too small")?).map_err(|_| "voice decoder: head too large")?,
+        hop: 512,
+        upscale: 4,
+        rate: 32000,
+    };
+    let mut names: Vec<(&str, Option<u32>, String)> = vec![
+        ("input", None, "a.gen.wav.input.weight".into()),
+        ("input_b", None, "a.gen.wav.input.bias".into()),
+        ("norm", None, "a.gen.wav.norm.weight".into()),
+        ("norm_b", None, "a.gen.wav.norm.bias".into()),
+        ("out_norm", None, "a.gen.wav.output_norm.weight".into()),
+        ("out_norm_b", None, "a.gen.wav.output_norm.bias".into()),
+        ("out", None, "a.gen.wav.output.weight".into()),
+        ("out_b", None, "a.gen.wav.output.bias".into()),
+    ];
+    for l in 0..n_block {
+        for (k, t) in [
+            ("gamma", "gamma"),
+            ("dw", "dwconv.weight"),
+            ("dw_b", "dwconv.bias"),
+            ("bnorm", "norm.weight"),
+            ("bnorm_b", "norm.bias"),
+            ("pw1", "pw1.weight"),
+            ("pw1_b", "pw1.bias"),
+            ("pw2", "pw2.weight"),
+            ("pw2_b", "pw2.bias"),
+        ] {
+            names.push((k, Some(l), format!("a.gen.wav.up.blk.{l}.{t}")));
+        }
+    }
+    for t in g.tensors() {
+        if !names.iter().any(|(_, _, n)| *n == t.name) {
+            return Err(format!("voice decoder: unknown tensor '{}'", t.name));
+        }
+    }
+    let weights = names
+        .into_iter()
+        .map(|(k, l, src)| {
+            let t = g.tensor_info(&src).ok_or_else(|| format!("voice decoder: tensor '{src}' is missing"))?;
+            Ok(Weight { key: k.into(), layer: l, src, ty: t.ty, dims: t.dims.clone() })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ggufc_ir::voc::VocModel { hp, weights })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +310,17 @@ mod tests {
         // the norms come before RoPE
         let pos = |f: &dyn Fn(&Op) -> bool| m.layer.iter().position(f).unwrap();
         assert!(pos(&|o| matches!(o, Op::HeadNorm { .. })) < pos(&|o| matches!(o, Op::Rope { .. })));
+    }
+
+    #[test]
+    fn soprano_voice_decoder_builds() {
+        let Some(g) = real("mmproj-soprano-1.1-80m-f32.gguf") else { return eprintln!("skipped: model not found") };
+        let m = ggufc_ir::voc::check(build_voice(&g).unwrap(), 512).unwrap();
+        let h = &m.hp;
+        assert_eq!((h.n_in, h.dim, h.ff, h.n_block, h.kernel, h.n_fft, h.hop, h.upscale), (512, 768, 2304, 8, 3, 2048, 512, 4));
+        assert_eq!(m.weights.len(), 8 + 9 * 8);
+        let lm = real("soprano-1.1-80m-f32.gguf").unwrap();
+        assert!(build_voice(&lm).unwrap_err().contains("expected 'clip'"));
     }
 
     #[test]

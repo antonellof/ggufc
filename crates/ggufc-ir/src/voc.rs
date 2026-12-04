@@ -95,7 +95,7 @@ pub fn check(m: VocModel, lm_dim: u32) -> Result<VocModel, String> {
     if hp.kernel.is_multiple_of(2) {
         return Err(format!("voice decoder: convolution of {} taps, an odd count is needed", hp.kernel));
     }
-    if !hp.n_fft.is_power_of_two() || hp.n_fft < 4 || hp.hop == 0 || !hp.n_fft.is_multiple_of(hp.hop) || !hp.hop.is_multiple_of(2) {
+    if !hp.n_fft.is_power_of_two() || hp.n_fft < 4 || hp.hop == 0 || hp.n_fft < 2 * hp.hop || !hp.n_fft.is_multiple_of(hp.hop) || !hp.hop.is_multiple_of(2) {
         return Err(format!("voice decoder: n_fft {} and hop {} not supported (power of two, hop an even divisor)", hp.n_fft, hp.hop));
     }
     if hp.upscale == 0 || hp.n_block == 0 || hp.dim == 0 || hp.ff == 0 {
@@ -196,7 +196,8 @@ pub fn lower(m: VocModel, isa: Isa, chunk: u32) -> Result<VocIr, String> {
     let rows = rows_bound(&hp, chunk);
     let scratch = hp.ff.max(hp.n_out());
     let max_push = chunk * hp.hop;
-    let max_end = (chunk + hp.n_block * hp.halo() + 1) * hp.hop;
+    // the final cascade's rows, then the tail of the overlap-add (n_fft - hop samples)
+    let max_end = (chunk + hp.n_block * hp.halo()) * hp.hop + (hp.n_fft - hp.hop);
     Ok(VocIr { hp, weights, chunk, rows, scratch, matmul, max_push, max_end, hann, cos, sin, table_offsets: None })
 }
 
@@ -218,17 +219,18 @@ impl VocIr {
     }
 
     /// Bytes of the decoder state struct m_voice (runtime/voice/voice.h), under the C
-    /// layout rules: 8 + 3 * (n_block + 1) int32 counters, then f32 arrays.
+    /// layout rules: 5 + 3 * (n_block + 1) int32 counters, then f32 arrays. The
+    /// generated code checks it at compile time.
     pub fn state_bytes(&self) -> u64 {
         let h = &self.hp;
-        let ints = 8 + 3 * (u64::from(h.n_block) + 1);
+        let ints = 5 + 3 * (u64::from(h.n_block) + 1);
         let floats = u64::from(h.n_in) * (1 + u64::from(self.chunk))
             + (u64::from(h.n_block) + 1) * u64::from(self.rows) * u64::from(h.dim)
             + u64::from(self.rows) * u64::from(h.dim)
             + u64::from(self.rows) * u64::from(self.scratch)
-            + 2 * u64::from(h.n_fft)
+            + 4 * u64::from(h.n_fft)
             + 2 * u64::from(h.n_fft);
-        (ints * 4).div_ceil(4) * 4 + floats * 4
+        ints * 4 + floats * 4
     }
 }
 
@@ -270,7 +272,7 @@ mod tests {
         assert_eq!(v.matmul, "k_matmul_f32_neon");
         assert_eq!(v.rows, 8 + 4);
         assert_eq!(v.scratch, 20);
-        assert_eq!((v.max_push, v.max_end), (32, (8 + 3 + 1) * 4));
+        assert_eq!((v.max_push, v.max_end), (32, (8 + 3) * 4 + 12));
         assert_eq!((v.hann[0], v.hann[8], v.cos[4], v.sin[4]), (0.0, 1.0, (std::f32::consts::FRAC_PI_2).cos(), 1.0));
         assert_eq!(v.weights.iter().find(|w| w.key == "dw").unwrap().plane.plane, Plane::B);
         assert!(lower(check(tiny(), 8).unwrap(), Isa::Generic, 6).unwrap_err().contains("multiple of 4"));

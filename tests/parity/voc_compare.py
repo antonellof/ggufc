@@ -1,0 +1,82 @@
+"""Voice decoder gate: generated decoder and llama.cpp against a float64 truth.
+
+    python voc_compare.py <generated dir> <model.gguf> <mmproj.gguf> <ref dir> [--json out.json]
+
+<ref dir> holds ref_logits.py --hidden output (pNN.hidden.npy, pNN.tokens.npy,
+pNN.meta.json). Each prompt's feature frames are the hidden states that predicted its
+generated tokens up to [STOP] (the prompt's last state first), as llama.cpp's speech
+pipeline collects them. Each utterance is decoded three ways: the generated decoder
+(model -V, streamed), llama.cpp's libmtmd (llama_vocos) and vocos_ref.py (float64).
+Pass: same sample count as llama.cpp, and the generated decoder's SNR against the
+float64 truth at least llama.cpp's.
+"""
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+STOP = 3  # Soprano's [STOP]
+
+
+def snr(truth, x):
+    err = ((truth - x) ** 2).sum()
+    return float("inf") if err == 0 else 10 * np.log10((truth ** 2).sum() / err)
+
+
+def run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"{cmd[0]} failed: {r.stderr[-2000:]}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("gen")
+    ap.add_argument("model")
+    ap.add_argument("mmproj")
+    ap.add_argument("ref")
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    work = pathlib.Path(a.gen) / "voccheck"
+    work.mkdir(exist_ok=True)
+    rows, ok = [], True
+    for mp in sorted(pathlib.Path(a.ref).glob("p*.meta.json")):
+        stem = mp.name[: -len(".meta.json")]
+        n_prompt = json.load(open(mp))["n_prompt"]
+        hidden = np.load(pathlib.Path(a.ref) / f"{stem}.hidden.npy")
+        gen = np.load(pathlib.Path(a.ref) / f"{stem}.tokens.npy")[n_prompt:]
+        stops = np.where(gen == STOP)[0]
+        end = n_prompt - 1 + (stops[0] if len(stops) else len(gen))
+        feats = work / f"{stem}.feats"
+        hidden[n_prompt - 1:end].astype("<f4").tofile(feats)
+        paths = {k: work / f"{stem}.{k}.pcm" for k in ("ggufc", "llama", "f64")}
+        run([str(pathlib.Path(a.gen) / "build" / "model"), "-V", str(feats), str(paths["ggufc"])])
+        run([str(HERE / "llama_vocos"), a.model, a.mmproj, str(feats), str(paths["llama"])])
+        run([sys.executable, str(HERE / "vocos_ref.py"), a.mmproj, str(feats), str(paths["f64"])])
+        pcm = {k: np.fromfile(p, dtype="<f4").astype(np.float64) for k, p in paths.items()}
+        same_len = len(pcm["ggufc"]) == len(pcm["llama"]) == len(pcm["f64"])
+        row = {"prompt": stem, "frames": int(end - n_prompt + 1), "samples": len(pcm["llama"]), "same_length": same_len}
+        if same_len:
+            row.update(snr_ggufc=snr(pcm["f64"], pcm["ggufc"]), snr_llama=snr(pcm["f64"], pcm["llama"]),
+                       max_abs_ggufc=float(np.abs(pcm["f64"] - pcm["ggufc"]).max()), max_abs_llama=float(np.abs(pcm["f64"] - pcm["llama"]).max()),
+                       max_abs_ggufc_vs_llama=float(np.abs(pcm["ggufc"] - pcm["llama"]).max()))
+            row["pass"] = row["snr_ggufc"] >= row["snr_llama"]
+        else:
+            row["pass"] = False
+        ok &= row["pass"]
+        rows.append(row)
+        print(f"{stem}: {row['frames']} frames, {row['samples']} samples, SNR vs float64: ggufc {row.get('snr_ggufc', 0):.1f} dB, "
+              f"llama.cpp {row.get('snr_llama', 0):.1f} dB; max abs error ggufc {row.get('max_abs_ggufc', 0):.2e}, llama.cpp {row.get('max_abs_llama', 0):.2e}"
+              f"{'' if row['pass'] else '  FAIL'}")
+    print(("PASS" if ok else "FAIL") + f" voice gate: {len(rows)} utterances, same length as llama.cpp and SNR vs float64 >= llama.cpp's")
+    if a.json:
+        pathlib.Path(a.json).write_text(json.dumps({"utterances": rows, "pass": ok}, indent=1) + "\n")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
