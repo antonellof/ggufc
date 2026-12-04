@@ -8,6 +8,10 @@
  *   shutdown=1     power off after the first answer (PSCI SYSTEM_OFF)
  *   hash=1         after each answer print the generated ids and a CRC32 chained over
  *                  the logits of every step (compared bit for bit with the hosted build)
+ *   voice=1        (chat + voice) speak every answer
+ *   audio=ADDR,N   (speech recognizer) transcribe N float32 16 kHz samples that the boot
+ *                  loader put at ADDR (hex; QEMU -device loader,file=..,addr=..,force-raw=on)
+ *   listen=S       (speech recognizer) record S seconds from virtio-sound, transcribe
  *   prompt=TEXT    the question; must be last, takes the rest of the line. Without it
  *                  the image reads questions from the console, one per line, as one
  *                  conversation (the KV cache keeps the turns; "/reset" starts over,
@@ -586,11 +590,13 @@ static uint64_t stack_used(void) {
 
 /* Console conversations: the KV cache keeps the turns so far (conv > 0); a new turn
  * appends only the user turn and the assistant header. A one-shot prompt= starts fresh. */
-#ifdef M_SAY_SUB
-/* ---- audio out: virtio-sound on virtio-mmio (version 2), polled, no interrupts ----
- * One output stream, S16 mono at SAY_RATE. QEMU: -device virtio-sound-device and
+#if defined(M_SAY_SUB) || defined(M_HEAR)
+/* ---- audio: virtio-sound on virtio-mmio (version 2), polled, no interrupts ----
+ * Out (chat + voice): one output stream, S16 mono at SAY_RATE. In (speech recognizer):
+ * one input stream, S16 mono at M_HEAR_RATE, opened per recording. QEMU:
+ * -device virtio-sound-device (streams=2 for input) and
  * -global virtio-mmio.force-legacy=false. Queues and buffers are statics; QEMU reads
- * guest RAM coherently (a board needs cache maintenance here). */
+ * and writes guest RAM coherently (a board needs cache maintenance here). */
 #define VIO(b, r) (*(volatile uint32_t *)((b) + (r)))
 #define SND_QN 16  /* descriptors per queue */
 #define SND_PERIOD 1024 /* samples per transfer */
@@ -615,9 +621,9 @@ struct vq {
     } used __attribute__((aligned(4)));
     uint16_t last_used, avail_idx;
 };
-static struct vq snd_ctl, snd_tx;
+static struct vq snd_ctl, snd_tx, snd_rx;
+static uint32_t vq_len; /* bytes the device wrote into the chain vq_wait returned */
 static uint64_t snd_base;
-static int snd_stream = -1;
 
 static int vq_setup(struct vq *q, uint32_t sel) {
     VIO(snd_base, 0x030) = sel;
@@ -656,6 +662,7 @@ static int vq_wait(struct vq *q) {
     while (*(volatile uint16_t *)&q->used.idx == q->last_used) {
     }
     DSB();
+    vq_len = q->used.ring[q->last_used % SND_QN].len;
     return (int)q->used.ring[q->last_used++ % SND_QN].id;
 }
 
@@ -671,9 +678,8 @@ static uint32_t snd_control(int n, int resp_words) {
     return snd_resp[0];
 }
 
-/* Finds the virtio-sound device and starts its first output stream; 0, or -1 (no
- * audio: the chat goes on silently). */
-static int snd_init(void) {
+/* Finds the virtio-sound device and sets up its control, tx and rx queues; 0 or -1. */
+static int snd_dev_init(void) {
     for (int i = 0; i < n_virtio && !snd_base; i++) {
         const uint64_t b = virtio_base[i];
         if (VIO(b, 0x000) == 0x74726976u && VIO(b, 0x008) == 25) snd_base = b;
@@ -692,27 +698,46 @@ static int snd_init(void) {
     VIO(snd_base, 0x024) = 1;
     VIO(snd_base, 0x020) = 1;
     VIO(snd_base, 0x070) = 1 | 2 | 8; /* FEATURES_OK */
-    if (!(VIO(snd_base, 0x070) & 8) || vq_setup(&snd_ctl, 0) || vq_setup(&snd_tx, 2)) return -1;
+    if (!(VIO(snd_base, 0x070) & 8) || vq_setup(&snd_ctl, 0) || vq_setup(&snd_tx, 2) || vq_setup(&snd_rx, 3)) return -1;
     VIO(snd_base, 0x070) = 1 | 2 | 8 | 4; /* DRIVER_OK */
+    return 0;
+}
+
+/* The first stream of direction dir (0 out, 1 in) with S16 (format 5), the rate code
+ * (3: 16000 Hz, 5: 32000 Hz) and one channel, from PCM_INFO (32 bytes after the 4 byte
+ * header); its id, or -1. */
+static int snd_find(int dir, int rate) {
     const uint32_t streams = VIO(snd_base, 0x104);
-    /* PCM_INFO of each stream (32 bytes after the 4 byte header): an output stream
-     * with S16 (format 5), rate 32000 (5) and one channel */
-    for (uint32_t s = 0; s < streams && snd_stream < 0; s++) {
+    for (uint32_t s = 0; s < streams; s++) {
         snd_req[0] = 0x0100; snd_req[1] = s; snd_req[2] = 1; snd_req[3] = 32;
         if (snd_control(4, 9) != 0x8000) continue;
         const unsigned char *info = (const unsigned char *)&snd_resp[1];
         const uint64_t formats = (uint64_t)info[8] | (uint64_t)info[9] << 8, rates = (uint64_t)info[16] | (uint64_t)info[17] << 8;
-        if (info[24] == 0 && info[25] <= 1 && (formats >> 5 & 1) && (rates >> 5 & 1)) snd_stream = (int)s;
+        if (info[24] == dir && info[25] <= 1 && (formats >> 5 & 1) && (rates >> rate & 1)) return (int)s;
     }
-    if (snd_stream < 0) return -1;
-    snd_req[0] = 0x0101; snd_req[1] = (uint32_t)snd_stream; /* SET_PARAMS */
+    return -1;
+}
+
+/* SET_PARAMS (mono S16 at the rate code, periods of SND_PERIOD), PREPARE, START. */
+static int snd_start(int stream, int rate) {
+    snd_req[0] = 0x0101; snd_req[1] = (uint32_t)stream; /* SET_PARAMS */
     snd_req[2] = SND_PERIOD * 2 * 8; snd_req[3] = SND_PERIOD * 2; snd_req[4] = 0;
-    snd_req[5] = 1u | 5u << 8 | 5u << 16; /* channels 1, S16, 32000 Hz */
+    snd_req[5] = 1u | 5u << 8 | (uint32_t)rate << 16;
     if (snd_control(6, 1) != 0x8000) return -1;
     snd_req[0] = 0x0102; /* PREPARE */
     if (snd_control(2, 1) != 0x8000) return -1;
     snd_req[0] = 0x0104; /* START */
     return snd_control(2, 1) == 0x8000 ? 0 : -1;
+}
+#endif
+
+#ifdef M_SAY_SUB
+static int snd_stream = -1;
+
+/* Starts the first output stream; 0, or -1 (no audio: the chat goes on silently). */
+static int snd_init(void) {
+    if (snd_dev_init() != 0 || (snd_stream = snd_find(0, 5)) < 0) return -1;
+    return snd_start(snd_stream, 5);
 }
 
 static int16_t snd_buf[SND_INFLIGHT][SND_PERIOD];
@@ -794,6 +819,163 @@ static void speak(const char *text) {
 #endif
 
 static int conv;
+
+#ifdef M_HEAR
+/* ---- speech in: record from the input stream, transcribe ---- */
+static int16_t rx_buf[SND_INFLIGHT][SND_PERIOD];
+static uint32_t rx_xfer[SND_INFLIGHT], rx_status[SND_INFLIGHT][2];
+static int rx_stream = -1;
+
+static void rx_push(int slot) {
+    rx_xfer[slot] = (uint32_t)rx_stream;
+    rx_status[slot][0] = 0;
+    const void *b[3] = {&rx_xfer[slot], rx_buf[slot], rx_status[slot]};
+    const uint32_t l[3] = {4, SND_PERIOD * 2, 8};
+    vq_push(&snd_rx, 3, slot * 3, b, l, 3, 2);
+}
+
+/* Records n samples at M_HEAR_RATE into out, SND_INFLIGHT periods queued at once;
+ * the samples recorded, or -1. Gives up (-1) if the device has not delivered them by
+ * twice the recording's length plus 2 s. The stream is stopped and released afterwards. */
+static int snd_record(float *out, int n) {
+    int got = 0, busy = 0, bad = 0;
+    if (rx_stream < 0 || snd_start(rx_stream, 3) != 0) return -1;
+    const uint64_t deadline = ticks() + freq * (2u * (uint64_t)n / M_HEAR_RATE + 2u);
+    for (; busy < SND_INFLIGHT; busy++) rx_push(busy);
+    while (busy > 0 && !bad) {
+        while (*(volatile uint16_t *)&snd_rx.used.idx == snd_rx.last_used && ticks() < deadline) {
+        }
+        if (*(volatile uint16_t *)&snd_rx.used.idx == snd_rx.last_used) {
+            bad = 1; /* nothing came: stop, the device gives the queued periods back */
+            break;
+        }
+        const int slot = vq_wait(&snd_rx) / 3;
+        busy--;
+        bad |= rx_status[slot][0] != 0x8000;
+        const uint32_t bytes = vq_len >= 8 ? vq_len - 8 : 0; /* the data, then the status */
+        for (uint32_t i = 0; i < bytes / 2 && got < n; i++) out[got++] = (float)rx_buf[slot][i] / 32768.0f;
+        if (got < n && !bad) {
+            rx_push(slot);
+            busy++;
+        }
+    }
+    snd_req[0] = 0x0105; /* STOP */
+    snd_req[1] = (uint32_t)rx_stream;
+    snd_control(2, 1);
+    snd_req[0] = 0x0103; /* RELEASE */
+    snd_control(2, 1);
+    return bad ? -1 : got;
+}
+
+static m_hear hear_st __attribute__((section(".noinit")));
+static float hear_pcm[M_HEAR_MAX_SAMPLES] __attribute__((section(".noinit")));
+static float hear_embd[(long)M_HEAR_MAX_ROWS * M_DIM] __attribute__((section(".noinit")));
+static uint64_t audio_addr;
+static int audio_n, listen_s;
+
+/* Speech to text, as the hosted demo's -a: an empty system turn, the user turn with
+ * only the audio, then greedy text from the assistant turn, printed from <asr_text>
+ * on. hash=1 also prints the CRC-32 of the audio embeddings and the generated ids. */
+static void transcribe(const float *pcm, int n) {
+    static char text[4096];
+    static const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    uint32_t rng = 1, crc = 0;
+    int np = 0, len = 0, ng = 0;
+    const uint64_t t0 = ticks();
+    const int rows = m_hear_encode(&hear_st, pcm, n, hear_embd);
+    const uint64_t t1 = ticks();
+    conv = 0; /* the KV cache is used here */
+    m_init(&ctx);
+    if (rows < 0 || add(M_ROLE_SYSTEM, 0, &np) || add(M_ROLE_END, 0, &np) || add(M_ROLE_USER, 0, &np) || np + 1 > M_CTX) {
+        puts_("speech input failed\n");
+        return;
+    }
+    ids[np++] = M_TOK_AUDIO_START;
+    if (m_eval(&ctx, ids, np, 0) != 0 || m_eval_embd(&ctx, hear_embd, rows, 0) != 0) {
+        puts_("speech input failed\n");
+        return;
+    }
+    np = 0;
+    ids[np++] = M_TOK_AUDIO_END;
+    if (add(M_ROLE_END, 0, &np) || add(M_ROLE_ASSISTANT, 0, &np) || m_eval(&ctx, ids, np, logits) != 0) {
+        puts_("speech input failed\n");
+        return;
+    }
+    const uint64_t t2 = ticks();
+    if (hash_mode) puts_("ids:");
+    for (; ng < max_tokens; ng++) {
+        int32_t tok = m_sample(logits, &greedy, &rng);
+        if (hash_mode) {
+            puts_(" ");
+            put_u64((uint64_t)tok);
+        }
+        if (tok == M_TOK_EOT || tok == M_TOK_EOS) break;
+        const int k = m_detokenize(tok, text + len, (int)sizeof text - 1 - len);
+        if (k > 0) len += k;
+        if (ctx.pos >= M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) break;
+    }
+    text[len] = 0;
+    const char *t = text;
+    for (const char *q = text; *q; q++) {
+        if (prefix(q, "<asr_text>")) {
+            t = q + 10;
+            break;
+        }
+    }
+    if (hash_mode) {
+        crc = crc32_update(0, (const unsigned char *)hear_embd, (size_t)(rows > 0 ? rows : 0) * M_DIM * sizeof(float));
+        puts_("\nembd_crc32: ");
+        put_hex32(crc);
+        puts_(" rows ");
+        put_u64((uint64_t)rows);
+        puts_("\n");
+    }
+    puts_(t);
+    puts_("\n");
+    puts_(hash_mode ? "" : "\x1b[2m");
+    puts_("[");
+    put_milli(us(0, (uint64_t)n * freq / M_HEAR_RATE));
+    puts_(" ms of audio: encoder ");
+    put_milli(us(t0, t1));
+    puts_(" ms, prompt ");
+    put_milli(us(t1, t2));
+    puts_(" ms, ");
+    put_u64((uint64_t)ng);
+    puts_(" tokens ");
+    put_milli(us(t2, ticks()));
+    puts_(" ms]");
+    puts_(hash_mode ? "\n" : "\x1b[0m\n");
+}
+
+/* /listen and listen=S: record s seconds, then transcribe. */
+static void hear_listen(int s) {
+    int n = s * M_HEAR_RATE;
+    if (n <= 0 || n > M_HEAR_MAX_SAMPLES) n = M_HEAR_MAX_SAMPLES;
+    if (rx_stream < 0) {
+        puts_("no audio input (virtio-sound with an input stream: streams=2)\n");
+        return;
+    }
+    puts_(hash_mode ? "[listening]\n" : "\x1b[2m[listening]\x1b[0m\n");
+    const int got = snd_record(hear_pcm, n);
+    if (got <= 0) {
+        puts_("recording failed\n");
+        return;
+    }
+    transcribe(hear_pcm, got);
+}
+
+static uint64_t parse_hex(const char *s, const char **end) {
+    uint64_t v = 0;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    for (;; s++) {
+        const int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+        if (d < 0) break;
+        v = v * 16 + (uint64_t)d;
+    }
+    *end = s;
+    return v;
+}
+#endif
 
 static void answer(const char *question, int cont) {
     static char piece[256];
@@ -977,6 +1159,14 @@ static const char *parse_bootargs(void) {
 #ifdef M_SAY_SUB
         if (prefix(s, "voice=1")) voice_on = 1;
 #endif
+#ifdef M_HEAR
+        if (prefix(s, "audio=")) {
+            const char *e;
+            audio_addr = parse_hex(s + 6, &e);
+            audio_n = *e == ',' ? parse_int(e + 1) : 0;
+        }
+        if (prefix(s, "listen=")) listen_s = parse_int(s + 7);
+#endif
         while (*s && *s != ' ') s++;
     }
     return 0;
@@ -1082,6 +1272,23 @@ static void run_main(void) {
     puts_(audio_ok ? "audio: virtio-sound, " : "audio: none (no virtio-sound device)\n");
     if (audio_ok) puts_(voice_on ? "answers are spoken (/voice to toggle)\n" : "/voice to speak the answers, /say <text>\n");
 #endif
+#ifdef M_HEAR
+    if (snd_dev_init() == 0) rx_stream = snd_find(1, 3);
+    puts_(rx_stream >= 0 ? "audio in: virtio-sound, /listen [seconds] to speak\n" : "audio in: none (no virtio-sound input stream)\n");
+    if (audio_n > 0) {
+        const uint64_t a = audio_addr, end = audio_addr + (uint64_t)audio_n * 4;
+        if (audio_n > M_HEAR_MAX_SAMPLES || (a & 3) || a < mem_base || end > mem_base + mem_size || (a < (uint64_t)(uintptr_t)__image_end && end > (uint64_t)(uintptr_t)__image_start)) {
+            puts_("audio=: the samples must be in RAM, outside the image, 4 byte aligned, at most M_HEAR_MAX_SAMPLES\n");
+        } else {
+            transcribe((const float *)(uintptr_t)a, audio_n);
+        }
+    }
+    if (listen_s > 0) hear_listen(listen_s);
+    if ((audio_n > 0 || listen_s > 0) && shutdown_after) {
+        psci_system_off();
+        puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+    }
+#endif
     if (prompt) {
         answer(prompt, 0);
         if (shutdown_after) {
@@ -1109,6 +1316,13 @@ static void run_main(void) {
             puts_("/reset  new conversation\n/stats  context and memory\n/off    power off\n");
 #ifdef M_SAY_SUB
             puts_("/say <text>  speak the text\n/voice  speak every answer (on/off)\n");
+#endif
+#ifdef M_HEAR
+            puts_("/listen [s]  record s seconds (default 5) and transcribe\n");
+        } else if (streq(line, "/listen") || prefix(line, "/listen ")) {
+            hear_listen(line[7] ? parse_int(line + 8) : 5);
+#endif
+#ifdef M_SAY_SUB
         } else if (prefix(line, "/say ")) {
             speak(line + 5);
         } else if (streq(line, "/voice")) {
