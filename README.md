@@ -8,6 +8,12 @@
 
 *Qwen2.5-0.5B (Q4_K_M) compiled to C, built into a 382 MB arm64 kernel image and booted in QEMU with 4 cores: no Linux and no libc in the VM, the model answers on the serial console and powers the VM off. Recorded on a development Mac with [`docs/demo-qemu.tape`](docs/demo-qemu.tape) (VHS). It is a demo, not a speed measurement.*
 
+**With a voice.** The same kind of image with a chat model and a text-to-speech model compiled in, booted in QEMU with a virtio-sound card: the answer is printed, then spoken. **[Watch it with sound (MP4, 43 s)](docs/demo-voice.mp4)**; the GIF below is silent.
+
+![Terminal recording: Qwen2.5-0.5B and Soprano-80M compiled into one 802 MB arm64 kernel image, booted in QEMU with a virtio-sound device; the image answers a question and speaks the answer](docs/demo-voice.gif)
+
+*Qwen2.5-0.5B (Q4_K_M) answers and Soprano-1.1-80M speaks, both compiled into one kernel image: no Linux and no audio stack in the VM, the image drives the virtio-sound device itself. The sound in the MP4 is what QEMU recorded from that device ([`docs/demo-voice.tape`](docs/demo-voice.tape), [`docs/make_voice_video.sh`](docs/make_voice_video.sh)); `tests/image/voice.sh` checks it is bit identical to the hosted build's audio.*
+
 <details>
 <summary>More recordings: a multi-turn chat on the image console, and the same thing on an emulated Raspberry Pi 4</summary>
 
@@ -335,7 +341,7 @@ Every function returns a negative error code instead of a count when a buffer is
 
 `m_hidden(&ctx, h)` writes the final normalized hidden state of the last evaluated position (`M_DIM` floats, the input of the output matmul) into `h`. Speech models such as Soprano feed it to their audio decoder. `m_eval` may be called with `logits` NULL when only the hidden state is needed.
 
-**Speech output (in progress).** `ggufc convert soprano.gguf --mmproj mmproj-soprano.gguf` also compiles Soprano's audio decoder (Vocos: ConvNeXt blocks and an inverse STFT) into the same project. `m_voice_push` takes one hidden state per generated token and returns 32 kHz PCM as soon as a chunk is ready (`--voice-chunk`, 8 frames by default); `m_voice_end` flushes the rest. Streaming gives bit for bit the same audio as decoding the whole utterance at once, and its state is one static `m_voice` whose size the compiler prints. On the 8 test utterances its accuracy against a float64 reference is not worse than llama.cpp's. Text in, speech out in one program, and audio out from the kernel image, come next.
+**Speech output.** `ggufc convert soprano.gguf --mmproj mmproj-soprano.gguf` also compiles Soprano's audio decoder (Vocos: ConvNeXt blocks and an inverse STFT) into the same project. `m_voice_push` takes one hidden state per generated token and returns 32 kHz PCM as soon as a chunk is ready (`--voice-chunk`, 8 frames by default); `m_voice_end` flushes the rest. Streaming gives bit for bit the same audio as decoding the whole utterance at once, and its state is one static `m_voice` whose size the compiler prints. On the 8 test utterances its accuracy against a float64 reference is not worse than llama.cpp's. `ggufc convert chat.gguf --voice soprano.gguf --mmproj mmproj-soprano.gguf` puts a chat model and the TTS model in one program: the chat demo speaks with `/say <text>` and `/voice` (every answer), and the kernel image plays through a virtio-sound device (`voice=1` boot argument). `model -s "text" out.wav` writes speech to a file.
 
 A multicore build (`M_CORES` > 1) needs its workers first. Run `m_worker(&ctx, i)` on a thread or CPU for each `i` from 1 to `M_CORES - 1` before calling `m_eval`. These calls never return, and the context must start zeroed (a static one does). `m_eval` runs on core 0 and shares every matmul with them. The demo `main.c` does this with pthreads.
 

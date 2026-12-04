@@ -26,7 +26,7 @@ done < "$L"
     timeout 600 qemu-system-aarch64 -M virt -accel "$ACCEL" -cpu host -smp "$SMP" -m 1G -nographic -no-reboot \
         -global virtio-mmio.force-legacy=false \
         -audiodev wav,id=snd0,path="$R/image.wav",out.frequency=32000,out.channels=2,out.format=s16 \
-        -device virtio-sound-device,audiodev=snd0 \
+        -device virtio-sound-device,audiodev=snd0,streams=1 \
         -kernel "$D/build/image/model.img" -append "hash=1" 2>/dev/null | tr -d '\r' > "$R/serial.txt"
 python3 - "$R" "$i" <<'PY'
 import sys

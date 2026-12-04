@@ -874,8 +874,7 @@ static void answer(const char *question, int cont) {
     conv = cont && ctx.pos + n_end <= M_CTX && m_eval(&ctx, end_ids, n_end, logits) == 0;
     puts_("\n");
 #ifdef M_SAY_SUB
-    said[n_said] = 0;
-    if (voice_on && !stopped) speak(said);
+    said[n_said] = 0; /* spoken after the status line */
 #endif
     if (hash_mode) {
         puts_("ids:");
@@ -900,6 +899,9 @@ static void answer(const char *question, int cont) {
         puts_("/");
         put_u64(M_CTX);
         puts_("\x1b[0m\n\n");
+#ifdef M_SAY_SUB
+        if (voice_on && !stopped) speak(said);
+#endif
         return;
     }
     puts_("{\"platform\": \"image\", \"n_prompt\": ");
@@ -943,6 +945,9 @@ static void answer(const char *question, int cont) {
     puts_(", \"image_bytes\": ");
     put_u64((uint64_t)(__image_end - __image_start));
     puts_("}\n");
+#ifdef M_SAY_SUB
+    if (voice_on && !stopped) speak(said);
+#endif
 }
 
 static int parse_int(const char *s) {
