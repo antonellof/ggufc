@@ -202,6 +202,15 @@ The same at 4 cores (`--cores 4`, QEMU `-smp 4`, the hosted build with 4 threads
 
 These are development numbers from a Mac, not from a target board.
 
+**Against Linux + llama.cpp in the same VM.** The same QEMU VM (HVF, 4 vCPUs, 1 GB) boots either the GGUFC image or a stock Linux kernel (Debian trixie's arm64 installer kernel, not tuned) whose initramfs runs a static llama.cpp b12952 on the same GGUF, with the same question already in the chat format (37 prompt tokens), 4 threads, greedy, logs off. Both give the same answer. SmolLM2-135M Q4_K_M, median of 5 ([result file](bench/results/20261204T110228Z-image-qv-smollm2-q4_k_m-c4.json), setup in [`bench/linux/`](bench/linux/)):
+
+| QEMU launch to first answer byte | median | runs |
+|---|---|---|
+| GGUFC kernel image, weights linked | 94 ms | 89 to 96 ms |
+| Linux + llama.cpp | 333 ms | 325 to 377 ms |
+
+About 70 ms of the image's time is QEMU creating the VM and loading the 100 MB file; the image itself answers 23 ms after its first instruction. A Linux kernel built for this VM would boot faster than a distro kernel, so treat this as a dev-host comparison of the two boot paths, not as a board result. Power-on to first token on a real board is still to be measured.
+
 The rest of the image's time to first answer is QEMU creating the VM and loading the file. The image's outputs are bit identical to the hosted build: same generated tokens and same logits at every step, on 16 questions × 128 tokens, with weights linked and as initrd, at 1 and 4 cores (`tests/image/compare.sh`, transcripts in `tests/image/results/`).
 
 Every unknown architecture, tensor or quantization is a hard error. The compiler never guesses.
