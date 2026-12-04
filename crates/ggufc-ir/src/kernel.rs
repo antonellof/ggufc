@@ -122,6 +122,8 @@ pub enum Arg {
     Att,
     /// The caller's logits buffer.
     Logits,
+    /// The caller's hidden state buffer (m_hidden).
+    Hidden,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -215,6 +217,10 @@ pub struct KernelIr {
     pub prologue: Vec<Call>,
     pub layer: Vec<Call>,
     pub head: Vec<Call>,
+    /// m_hidden: the head's calls before the logits matmul, on row r, with the final
+    /// value written to the caller's buffer (Arg::Hidden). Reads only the residual
+    /// stream (live across sections), so memory planning does not see it. Single core.
+    pub hidden: Vec<Call>,
 }
 
 const QBLK: u64 = 32;
@@ -536,6 +542,7 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
     let prologue = lw.section(&m.prologue, false)?;
     let layer = lw.section(&m.layer, false)?;
     let head = lw.section(&m.head, true)?;
+    let hidden = hidden_calls(&mut lw, m)?;
 
     let mut weights = vec![];
     for w in &m.weights {
@@ -564,7 +571,32 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
         prologue,
         layer,
         head,
+        hidden,
     })
+}
+
+/// The head's ops before the one that writes the logits, lowered like the head, with
+/// the value the logits matmul reads redirected to Arg::Hidden.
+fn hidden_calls(lw: &mut Lowering, m: &Model) -> Result<Vec<Call>, String> {
+    let at = m.head.iter().position(|o| o.writes().contains(&m.logits)).ok_or("lower: no head op writes the logits")?;
+    let Op::Linear { x: hv, .. } = &m.head[at] else { return Err("lower: the logits come from an op other than a linear".into()) };
+    if !m.head[..at].iter().any(|o| o.writes().contains(hv)) {
+        return Err("lower: the head writes no hidden state before the logits".into());
+    }
+    let hb = lw.val_buf[hv];
+    let mut calls = lw.section(&m.head[..at], true)?;
+    for c in &mut calls {
+        for a in &mut c.args {
+            match a {
+                Arg::Buf(b, Row::First) if *b == hb => *a = Arg::Hidden,
+                Arg::Buf(b, _) | Arg::BufAll(b) if *b != lw.val_buf[&m.residual] => {
+                    return Err(format!("lower: the hidden state needs buffer '{}' besides the residual; not supported", lw.bufs[b.0 as usize].name));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(calls)
 }
 
 fn bufs_of(c: &Call) -> impl Iterator<Item = BufId> + '_ {
@@ -804,12 +836,12 @@ impl KernelIr {
         self.arena.get(&e).copied().unwrap_or(0).max(1)
     }
 
-    /// sizeof(m_ctx) under the C layout rules: int32 pos, the K and V caches (f32), the
+    /// sizeof(m_ctx) under the C layout rules: int32 pos and hrow, the K and V caches (f32), the
     /// f32, i8 and u16 arenas, in that order. The generated code checks it at compile time.
     pub fn ctx_bytes(&self) -> u64 {
         // multicore: m_sync first (8 uint32_t / int32_t, two pointers; LP64 targets)
         let sync: &[(u64, u64)] = if self.cfg.cores > 1 { &[(8, SYNC_BYTES)] } else { &[] };
-        let fields = [(4, 4), (4, self.kv.bytes / 2), (4, self.kv.bytes / 2), (4, 4 * self.arena_len(Elem::F32)), (1, self.arena_len(Elem::I8)), (2, 2 * self.arena_len(Elem::U16))];
+        let fields = [(4, 4), (4, 4), (4, self.kv.bytes / 2), (4, self.kv.bytes / 2), (4, 4 * self.arena_len(Elem::F32)), (1, self.arena_len(Elem::I8)), (2, 2 * self.arena_len(Elem::U16))];
         let mut off = 0u64;
         let mut max_al = 1;
         for &(al, size) in sync.iter().chain(&fields) {
@@ -820,7 +852,7 @@ impl KernelIr {
     }
 
     pub fn kernels_used(&self) -> BTreeSet<&'static str> {
-        self.prologue.iter().chain(&self.layer).chain(&self.head).map(|c| c.kernel).collect()
+        self.prologue.iter().chain(&self.layer).chain(&self.head).chain(&self.hidden).map(|c| c.kernel).collect()
     }
 
     pub fn dump(&self) -> String {
@@ -850,7 +882,7 @@ impl KernelIr {
         if let Some(b) = self.weights_bytes {
             let _ = writeln!(s, "  total {b} bytes{}", if self.weights_external { ", mapped at run time (over the link limit)" } else { "" });
         }
-        for (title, calls) in [("prologue", &self.prologue), ("layer", &self.layer), ("head", &self.head)] {
+        for (title, calls) in [("prologue", &self.prologue), ("layer", &self.layer), ("head", &self.head), ("hidden", &self.hidden)] {
             let _ = writeln!(s, "{title}");
             for c in calls {
                 let args: Vec<String> = c.args.iter().map(|a| self.arg_text(a)).collect();
@@ -1111,6 +1143,18 @@ mod tests {
                 assert_eq!(k.head.last().unwrap().kernel, BARRIER);
             }
         }
+    }
+
+    #[test]
+    fn hidden_is_the_head_before_the_logits() {
+        // q8 head: the logits matmul quantizes head_in, the hidden list must not
+        let k = full(q8(tiny(true)), Isa::Neon);
+        assert_eq!(k.hidden.len(), 1);
+        assert_eq!(k.hidden[0].kernel, "k_rmsnorm_generic");
+        assert_eq!(k.hidden[0].args[0], Arg::Hidden);
+        let d = k.dump();
+        assert!(d.contains("hidden\n  k_rmsnorm_generic(Hidden, x[r], output_norm.F, 64, "), "{d}");
+        assert!(k.kernels_used().contains("k_rmsnorm_generic"));
     }
 
     #[test]

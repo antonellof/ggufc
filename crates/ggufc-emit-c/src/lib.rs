@@ -262,6 +262,7 @@ fn arg(k: &KernelIr, a: &Arg) -> String {
         Arg::VCacheRow => "c->v_cache[l][p0 + b]".into(),
         Arg::Att => "c->a_f32".into(),
         Arg::Logits => "logits".into(),
+        Arg::Hidden => "hidden".into(),
     }
 }
 
@@ -400,12 +401,12 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
     if mc {
         h += "    m_sync sync;  /* multicore: barrier and job state, must start zeroed */\n";
     }
-    h += "    int32_t pos; /* tokens in the KV cache */\n";
+    h += "    int32_t pos; /* tokens in the KV cache */\n    int32_t hrow; /* row of the last position in the last chunk (m_hidden) */\n";
     h += "    float k_cache[M_N_LAYER][M_CTX][M_KV_ROW];\n    float v_cache[M_N_LAYER][M_CTX][M_KV_ROW];\n";
     h += "    float a_f32[M_ARENA_F32];    /* activations, offsets planned at convert time */\n";
     h += "    int8_t a_i8[M_ARENA_I8];     /* activations quantized to Q8_0 */\n";
     h += "    uint16_t a_u16[M_ARENA_U16]; /* their fp16 scales */\n";
-    h += "#ifdef LOGITS_DUMP\n    float logits[M_VOCAB];\n#endif\n};\ntypedef struct m_ctx m_ctx;\n\n";
+    h += "#ifdef LOGITS_DUMP\n    float logits[M_VOCAB];\n    float hidden[M_DIM];\n#endif\n};\ntypedef struct m_ctx m_ctx;\n\n";
     h += r#"typedef struct m_sample_cfg {
     float temperature; /* <= 0: greedy */
     int top_k;         /* 1..M_SAMPLE_MAX_K, used when temperature > 0 */
@@ -425,6 +426,7 @@ int m_detokenize(int32_t tok, char *out, int max);
 int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits); /* logits: M_VOCAB floats, last token */
 int32_t m_sample(const float *logits, const m_sample_cfg *cfg, uint32_t *rng);
 int m_chat_prefix(int role, int32_t *out, int max);
+int m_hidden(m_ctx *c, float *out); /* M_DIM floats: final normalized hidden state of the last position */
 #if M_CORES > 1
 /* Run by the platform on each of cores 1 .. M_CORES - 1 (a thread or a started CPU)
  * after the context is zeroed; never returns. m_eval runs on core 0 and shares every
@@ -435,6 +437,7 @@ void m_worker(m_ctx *c, int core);
 #ifdef LOGITS_DUMP
 /* Defined by the application. Called once per evaluated position. */
 void m_logits_hook(int32_t pos, const float *logits);
+void m_hidden_hook(int32_t pos, const float *hidden); /* M_DIM floats */
 #endif
 
 #endif
@@ -536,6 +539,12 @@ void m_logits_hook(int32_t pos, const float *logits);
         }
         c += "}\n\n";
     }
+    c += "/* Final normalized hidden state of row r of the last chunk (m_hidden); core 0 alone. */\n";
+    c += "static void hidden_row(m_ctx *c, int r, float *hidden) {\n";
+    for cl in &k.hidden {
+        c += &call(k, cl, "    ");
+    }
+    c += "}\n\n";
     c += API_C;
 
     // ---- Makefile ----

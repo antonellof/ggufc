@@ -34,6 +34,7 @@ def main() -> int:
     ap.add_argument("--kv", default="f32", choices=["f32", "f16"])
     ap.add_argument("--harness", default=str(HERE / "llama_logits"))
     ap.add_argument("--force-from", help="teacher force the token ids of this reference tag")
+    ap.add_argument("--hidden", action="store_true", help="also save the final normalized hidden states (<stem>.hidden.npy)")
     a = ap.parse_args()
 
     out = pathlib.Path(a.out) / a.tag
@@ -48,6 +49,8 @@ def main() -> int:
         env = dict(os.environ)
         if a.force_from:
             env["LLAMA_FORCE_IDS"] = str(pathlib.Path(a.out) / a.force_from / f"p{i:02d}.ids")
+        if a.hidden:
+            env["LLAMA_HIDDEN"] = "1"
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if r.returncode != 0:
             sys.stderr.write(r.stderr[-4000:])
@@ -58,6 +61,10 @@ def main() -> int:
         assert toks.shape[0] == n_prompt + n_gen == logits.shape[0]
         np.save(f"{stem}.tokens.npy", toks)
         np.save(f"{stem}.logits.npy", logits)
+        if a.hidden:
+            hidden = np.fromfile(f"{stem}.hidden", dtype="<f4").reshape(n_prompt + n_gen, -1)
+            np.save(f"{stem}.hidden.npy", hidden)
+            pathlib.Path(f"{stem}.hidden").unlink()
         (out / f"p{i:02d}.ids").write_text("".join(f"{t}\n" for t in toks))
         json.dump({"n_prompt": n_prompt, "n_gen": n_gen, "n_vocab": n_vocab,
                    "model": str(a.model), "kv": a.kv, "threads": a.threads},

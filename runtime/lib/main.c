@@ -25,9 +25,11 @@
  *   model -i [n_gen]   chat: questions from stdin as one conversation, streamed, with a
  *                      prompt on a terminal (-I: plus ids and CRC, for tests)
  * LOGITS_DUMP build:
- *   model <ids-file> <n_prompt> <out.logits>
+ *   model <ids-file> <n_prompt> <out.logits> [out.hidden]
  *     Evaluates the first n_prompt ids as one m_eval call, then every remaining id
- *     one at a time (teacher forced). Writes float32 logits [n][M_VOCAB].
+ *     one at a time (teacher forced). Writes float32 logits [n][M_VOCAB], and with
+ *     out.hidden the final normalized hidden states [n][M_DIM]; checks after every
+ *     m_eval that m_hidden returns the last of them, bit for bit.
  *
  * Multicore builds (M_CORES > 1) start M_CORES - 1 worker threads first.
  *
@@ -652,7 +654,8 @@ static int run_tui(void) {
 #endif
 
 #ifdef LOGITS_DUMP
-static FILE *dump_file;
+static FILE *dump_file, *hidden_file;
+static float last_hidden[M_DIM];
 
 void m_logits_hook(int32_t pos, const float *l) {
     (void)pos;
@@ -660,6 +663,26 @@ void m_logits_hook(int32_t pos, const float *l) {
         fprintf(stderr, "write failed\n");
         exit(1);
     }
+}
+
+void m_hidden_hook(int32_t pos, const float *h) {
+    (void)pos;
+    memcpy(last_hidden, h, sizeof last_hidden);
+    if (hidden_file && fwrite(h, sizeof(float), M_DIM, hidden_file) != M_DIM) {
+        fprintf(stderr, "write failed\n");
+        exit(1);
+    }
+}
+
+/* m_hidden after an m_eval must be the hidden state of its last position */
+static int check_hidden(int rc) {
+    static float h[M_DIM];
+    if (rc != 0) return rc;
+    if (m_hidden(&ctx, h) != M_DIM || memcmp(h, last_hidden, sizeof h) != 0) {
+        fprintf(stderr, "m_hidden differs from the hidden state of the last position\n");
+        exit(1);
+    }
+    return 0;
 }
 #endif
 
@@ -695,9 +718,19 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cannot open %s\n", argv[3]);
         return 1;
     }
-    int rc = m_eval(&ctx, ids, n_prompt, NULL);
-    for (int i = n_prompt; rc == 0 && i < n_ids; i++) rc = m_eval(&ctx, &ids[i], 1, NULL);
+    hidden_file = argc > 4 ? fopen(argv[4], "wb") : NULL;
+    if (argc > 4 && !hidden_file) {
+        fprintf(stderr, "cannot open %s\n", argv[4]);
+        return 1;
+    }
+    if (m_hidden(&ctx, last_hidden) != M_ERR_ARG) {
+        fprintf(stderr, "m_hidden before any m_eval must fail\n");
+        return 1;
+    }
+    int rc = check_hidden(m_eval(&ctx, ids, n_prompt, NULL));
+    for (int i = n_prompt; rc == 0 && i < n_ids; i++) rc = check_hidden(m_eval(&ctx, &ids[i], 1, NULL));
     fclose(dump_file);
+    if (hidden_file) fclose(hidden_file);
     if (rc != 0) {
         fprintf(stderr, "m_eval error %d\n", rc);
         return 1;

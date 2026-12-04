@@ -1,5 +1,5 @@
 /* Fixed part of every generated model.c: the public API around the generated
- * eval_chunk() and head_row(). Appended by the ggufc C emitter. */
+ * eval_chunk(), head_row() and hidden_row(). Appended by the ggufc C emitter. */
 
 void m_init(m_ctx *c) {
     c->pos = 0; /* entries at or after pos are never read, so no memset */
@@ -64,12 +64,21 @@ int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits) {
         for (int b = 0; b < nb; b++) {
             head(c, b, c->logits); /* the head never writes the residual stream */
             m_logits_hook(c->pos - nb + b, c->logits);
+            hidden_row(c, b, c->hidden);
+            m_hidden_hook(c->pos - nb + b, c->hidden);
         }
 #endif
         done += nb;
+        c->hrow = nb - 1;
         if (done == n && logits) head(c, nb - 1, logits);
     }
     return 0;
+}
+
+int m_hidden(m_ctx *c, float *out) {
+    if (!out || c->pos == 0) return M_ERR_ARG;
+    hidden_row(c, c->hrow, out);
+    return M_DIM;
 }
 
 /* Sampling: greedy when temperature <= 0, otherwise top-k, temperature, top-p. */

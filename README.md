@@ -320,6 +320,8 @@ m_detokenize(next, text, sizeof text);     /* the token's bytes */
 
 Every function returns a negative error code instead of a count when a buffer is too small (checks left out above). Generation stops at `M_TOK_EOS` or `M_TOK_EOT`.
 
+`m_hidden(&ctx, h)` writes the final normalized hidden state of the last evaluated position (`M_DIM` floats, the input of the output matmul) into `h`. Speech models such as Soprano feed it to their audio decoder. `m_eval` may be called with `logits` NULL when only the hidden state is needed.
+
 A multicore build (`M_CORES` > 1) needs its workers first. Run `m_worker(&ctx, i)` on a thread or CPU for each `i` from 1 to `M_CORES - 1` before calling `m_eval`. These calls never return, and the context must start zeroed (a static one does). `m_eval` runs on core 0 and shares every matmul with them. The demo `main.c` does this with pthreads.
 
 Rules the generated code keeps:

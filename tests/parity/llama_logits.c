@@ -12,7 +12,9 @@
  * line, prompt included), the generated tokens are taken from it instead of argmax
  * (teacher forcing), so two engines can be compared on the same sequence.
  * LLAMA_FLASH_ATTN=1 turns flash attention on (another valid kernel configuration;
- * default off).
+ * default off). LLAMA_HIDDEN=1 also writes <out-prefix>.hidden: float32, n x n_embd,
+ * row i = the final normalized hidden state after feeding token i (embeddings on,
+ * pooling none: the input of the output matmul).
  *
  * Writes:
  *   <out-prefix>.tok    int32 little endian, the n = n_prompt + n_gen input tokens
@@ -78,6 +80,12 @@ int main(int argc, char **argv) {
     cp.flash_attn_type = fa && strcmp(fa, "1") == 0 ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
     cp.type_k = strcmp(kv, "f16") == 0 ? GGML_TYPE_F16 : GGML_TYPE_F32;
     cp.type_v = cp.type_k;
+    const char *hid = getenv("LLAMA_HIDDEN");
+    const int want_hidden = hid && strcmp(hid, "1") == 0;
+    if (want_hidden) {
+        cp.embeddings = 1;
+        cp.pooling_type = LLAMA_POOLING_TYPE_NONE;
+    }
     cp.offload_kqv = 0;
     cp.op_offload = 0;
     if ((uint32_t)n_total > cp.n_ctx) die("context too small");
@@ -86,6 +94,9 @@ int main(int argc, char **argv) {
 
     float *logits = malloc((size_t)n_total * (size_t)n_vocab * sizeof(float));
     if (!logits) die("oom");
+    const int n_embd = llama_model_n_embd(model);
+    float *hidden = want_hidden ? malloc((size_t)n_total * (size_t)n_embd * sizeof(float)) : NULL;
+    if (want_hidden && !hidden) die("oom");
 
     struct llama_batch b = llama_batch_init(n_prompt, 0, 1);
     for (int i = 0; i < n_prompt; i++) {
@@ -99,6 +110,7 @@ int main(int argc, char **argv) {
     if (llama_decode(ctx, b)) die("prefill decode failed");
     for (int i = 0; i < n_prompt; i++) {
         memcpy(logits + (size_t)i * n_vocab, llama_get_logits_ith(ctx, i), (size_t)n_vocab * sizeof(float));
+        if (want_hidden) memcpy(hidden + (size_t)i * n_embd, llama_get_embeddings_ith(ctx, i), (size_t)n_embd * sizeof(float));
     }
 
     static llama_token forced[4096];
@@ -127,6 +139,7 @@ int main(int argc, char **argv) {
         b.n_tokens = 1;
         if (llama_decode(ctx, b)) die("decode failed");
         memcpy(logits + (size_t)pos * n_vocab, llama_get_logits_ith(ctx, 0), (size_t)n_vocab * sizeof(float));
+        if (want_hidden) memcpy(hidden + (size_t)pos * n_embd, llama_get_embeddings_ith(ctx, 0), (size_t)n_embd * sizeof(float));
     }
 
     char path[4096];
@@ -140,6 +153,14 @@ int main(int argc, char **argv) {
     if (!f) die("cannot write logits");
     fwrite(logits, sizeof(float), (size_t)n_total * n_vocab, f);
     fclose(f);
+    if (want_hidden) {
+        snprintf(path, sizeof(path), "%s.hidden", prefix);
+        f = fopen(path, "wb");
+        if (!f) die("cannot write hidden");
+        fwrite(hidden, sizeof(float), (size_t)n_total * n_embd, f);
+        fclose(f);
+        free(hidden);
+    }
     snprintf(path, sizeof(path), "%s.meta", prefix);
     f = fopen(path, "w");
     if (!f) die("cannot write meta");

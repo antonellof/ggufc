@@ -135,12 +135,15 @@ def main() -> int:
     all_mine_gen, all_ref_gen, all_margin_gen = [], [], []
     all_kl = []
     worst = 0.0
+    worst_hidden = None if not (ref / "p00.hidden.npy").exists() else 0.0
     for mp in metas:
         stem = mp.name[: -len(".meta.json")]
         meta = json.load(open(mp))
         n_prompt, n_vocab = meta["n_prompt"], meta["n_vocab"]
         out = work / f"{stem}.logits"
-        r = subprocess.run([a.spike, str(ref / f"{stem}.ids"), str(n_prompt), str(out)],
+        href = ref / f"{stem}.hidden.npy"  # reference hidden states (ref_logits.py --hidden)
+        hout = work / f"{stem}.hidden"
+        r = subprocess.run([a.spike, str(ref / f"{stem}.ids"), str(n_prompt), str(out)] + ([str(hout)] if href.exists() else []),
                            capture_output=True, text=True)
         if r.returncode != 0:
             sys.stderr.write(r.stderr)
@@ -164,9 +167,19 @@ def main() -> int:
         row = {"prompt": stem, "positions": int(mine.shape[0]), "max_abs": float(absd.max()),
                "max_abs_pos": int(absd.argmax()), "top1": float(top1.mean()),
                "kl_mean": float(kl.mean()), "kl_max": float(kl.max())}
+        hid = ""
+        if href.exists():
+            hm, ht = np.fromfile(hout, dtype="<f4").reshape(mine.shape[0], -1), np.load(href)
+            if hm.shape != ht.shape:
+                sys.exit(f"{stem}: hidden shape {hm.shape} vs {ht.shape}")
+            row["hidden_max_abs"] = float(np.abs(hm - ht).max())
+            row["hidden_scale"] = float(np.abs(ht).max())
+            worst_hidden = max(worst_hidden, row["hidden_max_abs"])
+            hid = f" hidden_max_abs={row['hidden_max_abs']:.3e} (|h| max {row['hidden_scale']:.1f})"
+            hout.unlink()
         rows.append(row)
         print(f"{stem}: n={row['positions']:4d} max_abs={row['max_abs']:.3e} (pos {row['max_abs_pos']}) "
-              f"top1={row['top1']:.4f} kl_mean={row['kl_mean']:.2e} kl_max={row['kl_max']:.2e}")
+              f"top1={row['top1']:.4f} kl_mean={row['kl_mean']:.2e} kl_max={row['kl_max']:.2e}{hid}")
         out.unlink()
 
     top1_gen = np.concatenate(all_top1_gen)
@@ -174,9 +187,13 @@ def main() -> int:
     summary = {"tag": a.tag, "spike": os.path.relpath(a.spike, HERE.parent.parent), "prompts": rows, "max_abs": worst,
                "top1_generated": float(top1_gen.mean()), "n_generated": int(top1_gen.size),
                "kl_mean": float(kl.mean()), "kl_max": float(kl.max())}
+    if worst_hidden is not None:
+        summary["hidden_max_abs"] = worst_hidden
     if a.tag == "f32":
-        ok = worst < F32_MAX_ABS
+        ok = worst < F32_MAX_ABS and (worst_hidden is None or worst_hidden < F32_MAX_ABS)
         gate = f"F32 gate: max_abs {worst:.3e} < {F32_MAX_ABS:g}"
+        if worst_hidden is not None:
+            gate += f", hidden max_abs {worst_hidden:.3e} < {F32_MAX_ABS:g}"
     else:
         nb = second_config_top1(ref, pathlib.Path(a.ref) / (a.noise or f"{a.tag}_alt"), metas)
         b_, r_, margin = np.concatenate(all_mine_gen), np.concatenate(all_ref_gen), np.concatenate(all_margin_gen)
