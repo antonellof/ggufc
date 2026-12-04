@@ -1,0 +1,180 @@
+{
+  "date_utc": "20261203T151204Z",
+  "prompt_file": "prompt.txt",
+  "quant": "f32",
+  "threads": 1,
+  "ctx": 2048,
+  "n_prompt": 135,
+  "n_gen": 128,
+  "runs": 3,
+  "statistic": "median",
+  "machine": {
+    "chip": "Apple M5 Max",
+    "ncpu": "18",
+    "memsize": "137438953472",
+    "os": "27.2 26B118"
+  },
+  "llama_cpp": {
+    "tag": "b12952",
+    "commit": "445d5f041cfa5b8259e4854bdf20680a42edaf67",
+    "cmake": "BUILD_SHARED_LIBS:BOOL=OFF CMAKE_BUILD_TYPE:STRING=Release CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG GGML_ACCELERATE:BOOL=ON GGML_BLAS:BOOL=OFF GGML_CPU_KLEIDIAI:BOOL=OFF GGML_CPU_REPACK:BOOL=ON GGML_LLAMAFILE:BOOL=ON GGML_METAL:BOOL=OFF GGML_NATIVE:BOOL=ON ",
+    "command": "llama-completion -m <ref>/models/smollm2-135m-instruct-f32.gguf -f /var/folders/ld/5jyl_hyd0_72d6q_p5r67slm0000gn/T/tmp.rcqEiXQzAe/prompt.txt -c 2048 -t 1 -tb 1 --temp 0 -no-cnv -ctk f32 -ctv f32 -fa off --no-warmup --ignore-eos -ngl 0 --no-display-prompt -n {128|1}"
+  },
+  "spike": {
+    "binary": "spike/build/bin/f32-neon/spike",
+    "git": "5f57ab0819d4ff1d9cbe13e553e55c26253e92d4",
+    "cc": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "cflags": "-std=c99 -O3 -mcpu=native -DSPIKE_NEON",
+    "command": "spike prompt.ids 135 {128|1}"
+  },
+  "method": {
+    "prefill_decode": "llama.cpp: common_perf_print 'prompt eval' and 'eval' lines. spike: internal CLOCK_MONOTONIC timers in main.c, decode = (n_gen-1)/time after the first token.",
+    "ttft": "wall clock of a whole process (fork, exec, load, prompt, 1 sampled token, exit) measured around fork/exec/wait, /usr/bin/time wrapper included for both engines. Page cache warm, process cold. One warm-up run per engine discarded.",
+    "peak_rss": "/usr/bin/time -l maximum resident set size of the full run.",
+    "code_size": "size -m, Section __text of the executable (llama.cpp static build, so it includes libllama + ggml + common).",
+    "weights": "llama.cpp: GGUF file size. spike: weights.bin size (linked into __TEXT,__const)."
+  },
+  "median": {
+    "llama.cpp": {
+      "decode_tok_s": 96.63,
+      "prefill_tok_s": 194.84,
+      "ttft_ms": 770.046458,
+      "peak_rss_bytes": 671596544,
+      "code_text_bytes": 6581552,
+      "weights_bytes": 539845664
+    },
+    "spike": {
+      "decode_tok_s": 119.633,
+      "prefill_tok_s": 270.357,
+      "ttft_ms": 517.811042,
+      "peak_rss_bytes": 553664512,
+      "code_text_bytes": 9840,
+      "weights_bytes": 538060032
+    }
+  },
+  "ratio_spike_over_llama": {
+    "decode_tok_s": 1.2380523646900548,
+    "prefill_tok_s": 1.3875846848696367,
+    "ttft_ms": 0.6724413009377157,
+    "peak_rss_bytes": 0.8244004781537411,
+    "code_text_bytes": 0.0014950880886453529,
+    "weights_bytes": 0.9966923287171202
+  },
+  "runs_raw": {
+    "llama.cpp": [
+      {
+        "prefill_tok_s": 194.84,
+        "decode_tok_s": 81.82,
+        "peak_rss_bytes": 671596544,
+        "ttft_ms": 761.4435,
+        "raw_full_perf": [
+          "0.02.312.317 I common_perf_print:    sampling time =       3.90 ms",
+          "0.02.312.317 I common_perf_print:    samplers time =       2.72 ms /   263 tokens",
+          "0.02.312.320 I common_perf_print:        load time =     693.18 ms",
+          "0.02.312.325 I common_perf_print: prompt eval time =     692.87 ms /   135 tokens (    5.13 ms per token,   194.84 tokens per second)",
+          "0.02.312.325 I common_perf_print:        eval time =    1552.26 ms /   127 runs   (   12.22 ms per token,    81.82 tokens per second)",
+          "0.02.312.325 I common_perf_print:       total time =    2251.55 ms /   262 tokens",
+          "0.02.312.326 I common_perf_print: unaccounted time =       2.52 ms /   0.1 %      (total - sampling - prompt eval - eval) / (total)",
+          "0.02.312.328 I common_perf_print:    graphs reused =        125",
+          "0.02.312.328 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)",
+          "           671596544  maximum resident set size"
+        ],
+        "raw_ttft_rss": 671596544
+      },
+      {
+        "prefill_tok_s": 195.54,
+        "decode_tok_s": 96.63,
+        "peak_rss_bytes": 671662080,
+        "ttft_ms": 770.046458,
+        "raw_full_perf": [
+          "0.02.071.682 I common_perf_print:    sampling time =       3.72 ms",
+          "0.02.071.682 I common_perf_print:    samplers time =       2.63 ms /   263 tokens",
+          "0.02.071.683 I common_perf_print:        load time =     690.72 ms",
+          "0.02.071.683 I common_perf_print: prompt eval time =     690.40 ms /   135 tokens (    5.11 ms per token,   195.54 tokens per second)",
+          "0.02.071.685 I common_perf_print:        eval time =    1314.36 ms /   127 runs   (   10.35 ms per token,    96.63 tokens per second)",
+          "0.02.071.685 I common_perf_print:       total time =    2010.67 ms /   262 tokens",
+          "0.02.071.685 I common_perf_print: unaccounted time =       2.19 ms /   0.1 %      (total - sampling - prompt eval - eval) / (total)",
+          "0.02.071.685 I common_perf_print:    graphs reused =        125",
+          "0.02.071.686 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)",
+          "           671662080  maximum resident set size"
+        ],
+        "raw_ttft_rss": 671645696
+      },
+      {
+        "prefill_tok_s": 194.29,
+        "decode_tok_s": 114.88,
+        "peak_rss_bytes": 671481856,
+        "ttft_ms": 772.157333,
+        "raw_full_perf": [
+          "0.01.866.676 I common_perf_print:    sampling time =       3.28 ms",
+          "0.01.866.677 I common_perf_print:    samplers time =       2.34 ms /   263 tokens",
+          "0.01.866.677 I common_perf_print:        load time =     695.11 ms",
+          "0.01.866.679 I common_perf_print: prompt eval time =     694.84 ms /   135 tokens (    5.15 ms per token,   194.29 tokens per second)",
+          "0.01.866.681 I common_perf_print:        eval time =    1105.53 ms /   127 runs   (    8.70 ms per token,   114.88 tokens per second)",
+          "0.01.866.681 I common_perf_print:       total time =    1805.35 ms /   262 tokens",
+          "0.01.866.682 I common_perf_print: unaccounted time =       1.70 ms /   0.1 %      (total - sampling - prompt eval - eval) / (total)",
+          "0.01.866.682 I common_perf_print:    graphs reused =        125",
+          "0.01.866.682 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)",
+          "           671481856  maximum resident set size"
+        ],
+        "raw_ttft_rss": 671547392
+      }
+    ],
+    "spike": [
+      {
+        "prefill_tok_s": 264.416,
+        "decode_tok_s": 86.194,
+        "peak_rss_bytes": 553664512,
+        "ttft_ms": 517.811042,
+        "raw_full": {
+          "n_prompt": 135,
+          "n_gen": 128,
+          "start_to_prefill_ms": 0.032,
+          "prefill_ms": 510.559,
+          "first_token_ms_since_main": 510.591,
+          "decode_ms": 1473.417,
+          "prefill_tok_s": 264.416,
+          "decode_tok_s": 86.194,
+          "ram_bytes": 95248388
+        },
+        "raw_ttft_rss": 547766272
+      },
+      {
+        "prefill_tok_s": 270.357,
+        "decode_tok_s": 119.633,
+        "peak_rss_bytes": 553664512,
+        "ttft_ms": 504.726,
+        "raw_full": {
+          "n_prompt": 135,
+          "n_gen": 128,
+          "start_to_prefill_ms": 0.043,
+          "prefill_ms": 499.34,
+          "first_token_ms_since_main": 499.383,
+          "decode_ms": 1061.578,
+          "prefill_tok_s": 270.357,
+          "decode_tok_s": 119.633,
+          "ram_bytes": 95248388
+        },
+        "raw_ttft_rss": 547766272
+      },
+      {
+        "prefill_tok_s": 272.555,
+        "decode_tok_s": 119.695,
+        "peak_rss_bytes": 553664512,
+        "ttft_ms": 539.914334,
+        "raw_full": {
+          "n_prompt": 135,
+          "n_gen": 128,
+          "start_to_prefill_ms": 0.032,
+          "prefill_ms": 495.312,
+          "first_token_ms_since_main": 495.344,
+          "decode_ms": 1061.028,
+          "prefill_tok_s": 272.555,
+          "decode_tok_s": 119.695,
+          "ram_bytes": 95248388
+        },
+        "raw_ttft_rss": 547766272
+      }
+    ]
+  }
+}

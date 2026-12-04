@@ -1,0 +1,3 @@
+# On top of tests/parity/requirements.txt (numpy, torch, transformers).
+pyarrow==22.0.0       # read the CLINC150 parquet files
+scikit-learn==1.7.2   # tier 0 learners (logistic regression, decision tree) and the tier 1 probe

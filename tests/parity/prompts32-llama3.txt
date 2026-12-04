@@ -1,0 +1,32 @@
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWhat is the capital of France?<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWrite a Python function that checks if a number is prime.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nExplain in three sentences why the sky is blue.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nGive me a short recipe for pasta with tomato sauce.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+Once upon a time, in a small village near the sea, there lived an old fisherman who
+The theory of general relativity, published by Albert Einstein in 1915, describes
+def fibonacci(n):\n    """Return the n-th Fibonacci number."""\n
+Le Puglie sono una regione dell'Italia meridionale. La città più grande è
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nHow many legs does a spider have?<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nTranslate into French: The weather is nice today.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWrite a haiku about the ocean.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWhat is 17 times 23? Show your steps.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nList three uses of copper.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nSummarize the plot of Romeo and Juliet in two sentences.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWrite a Python function that reverses a string.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWhy is the sky blue?<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nGive me a short tip for learning a new language.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWhat is the difference between a virus and a bacterium?<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nExplain recursion to a ten year old.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+<|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nName the planets of the solar system in order.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+The quick brown fox jumps over the lazy dog. The quick brown fox
+In 1969, the Apollo 11 mission landed the first humans on the Moon. The astronauts
+#include <stdio.h>\n\nint main(void) {\n    printf(
+Water boils at 100 degrees Celsius at sea level, but at higher altitudes
+Il Colosseo fu costruito sotto la dinastia flavia ed era usato per
+Der Rhein ist einer der längsten Flüsse Europas und fließt durch
+SELECT name, COUNT(*) FROM orders GROUP BY name ORDER BY
+Photosynthesis is the process by which green plants
+Once there was a robot who wanted to learn how to paint. Every morning it
+The three laws of thermodynamics state that
+1, 1, 2, 3, 5, 8, 13, 21,
+El sistema solar está formado por el Sol y

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/ggufc-gguf", "crates/ggufc-ir", "crates/ggufc-arch", "crates/ggufc-pack", "crates/ggufc-emit-c", "crates/ggufc-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/antonellof/ggufc"
+
+[workspace.dependencies]
+ggufc-gguf = { path = "crates/ggufc-gguf" }
+ggufc-ir = { path = "crates/ggufc-ir" }
+ggufc-arch = { path = "crates/ggufc-arch" }
+ggufc-pack = { path = "crates/ggufc-pack" }
+ggufc-emit-c = { path = "crates/ggufc-emit-c" }
+# Memory map of the GGUF file: tensor data is never copied (only unsafe code in the workspace).
+memmap2 = "0.9"
+
+[profile.release]
+debug = false

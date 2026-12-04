@@ -1,0 +1,329 @@
+# GGUFC
+
+**A compiler for language models. It turns one GGUF model file into plain C99 code that runs that one model on one CPU: no inference engine, no operating system required, no memory allocation, and the exact RAM known before the program runs.**
+
+**What it is for:** putting a small language model where an inference engine and an operating system are too much. Think of a device that boots straight into the model and answers on its serial port, a microcontroller that handles voice commands the moment power comes on, or a fleet of tiny virtual machines that each run one model without starting Linux. In all of these the model ships as one firmware-like artifact: the code is fixed, the memory is known in advance, and nothing gets parsed at startup.
+
+![Terminal recording: Qwen2.5-0.5B Q4_K_M compiled to C, built into an arm64 kernel image, booted in QEMU on 4 cores and answering a question](docs/demo-qemu.gif)
+
+*Qwen2.5-0.5B (Q4_K_M) compiled to C, built into a 382 MB arm64 kernel image and booted in QEMU with 4 cores: no Linux and no libc in the VM, the model answers on the serial console and powers the VM off. Recorded on a development Mac with [`docs/demo-qemu.tape`](docs/demo-qemu.tape) (VHS). It is a demo, not a speed measurement.*
+
+![GGUFC pipeline: a GGUF file and a target profile compile to a C99 project, which builds a hosted library, a freestanding library or a bootable arm64 kernel image](docs/pipeline.svg)
+
+## The idea in one minute
+
+To run a language model today, you install an inference engine such as llama.cpp. At startup the engine reads the model file, works out the shapes, builds a compute graph, allocates buffers and picks kernels. All of that is decided again on every start, on every machine, by a large general program that must handle any model.
+
+GGUFC makes those decisions once, ahead of time, on your build machine. You give it a model (`model.gguf`) and a description of the target CPU (`targets/<cpu>.toml`). It writes a small C project in which:
+
+- every tensor shape is a constant,
+- every buffer has a fixed place in one static memory block, whose size the compiler prints,
+- only the kernels this model needs are included, already chosen for this CPU,
+- the tokenizer and chat template are generated tables,
+- the weights stay binary and are linked in read-only memory (or passed in by the boot loader).
+
+What comes out is about 40 KB of code plus the weights. Any C compiler builds it into a library, a command-line program, or an arm64 kernel image that boots in place of Linux.
+
+## Why
+
+- **Predictable.** No `malloc`, no file parsing, no graph to build. The RAM the model uses is `sizeof` one struct, printed at compile time and checked by the C compiler. This matters for embedded and safety-minded systems, where "it usually fits" is not good enough.
+- **Small and auditable.** The generated code is short, readable C with fixed loops. You can review it, measure it and certify it. There is no interpreter between you and the arithmetic.
+- **Runs where an engine cannot.** The same output builds with no libc and no libm (GGUFC ships the few functions it needs), so it runs on bare metal, in a boot loader, or inside a tiny virtual machine.
+- **Fast from power-on.** A device that only has to answer questions does not need to boot a general-purpose OS first.
+
+## Where it fits
+
+| Use case | What GGUFC brings | Status |
+|---|---|---|
+| **Appliances that boot into the model** (kiosk, industrial panel, robot, offline assistant on an Arm board) | U-Boot loads the model as the kernel: no Linux to boot, no distribution to maintain, one image to update | Works in QEMU, booted directly and by stock U-Boot. RK3588 board run pending |
+| **Instant-on, two chips** (voice or command front end) | A microcontroller answers the confident cases right after power-on and wakes the main processor only when unsure | Planned (Cortex-M33 + RK3588) |
+| **Micro-VM "cells"** (one small VM per agent or tenant, under Firecracker, QEMU or Unikraft) | No guest OS to boot. The read-only weights can be shared, so each extra VM costs only its own working memory | Planned. The QEMU kernel image works today |
+| **Air-gapped or security-sensitive systems** | No file parser, no network stack, no heap at runtime: a much smaller attack surface to audit | Holds for every build |
+| **Certified or regulated products** | Static memory sized at compile time, fixed loops, the same output bit for bit from every build of a given model and target | Holds for every build |
+| **Embedding in an existing C program** | One `.c` file and one header, about 40 KB of code, no dependencies | Works today (hosted library) |
+
+On the development machine, the hosted build already starts and fits smaller than llama.cpp on the same model and prompt: first token in 136 ms against 258 ms, peak memory 119 MB against 293 MB, code 42 KB against 6.6 MB (SmolLM2-135M Q4_K_M, 4 threads; numbers in the result file below). Board numbers come once the board runs are done.
+
+## What is new
+
+Compiling a model to code has been done before for small networks (for example with ONNX or TVM), and LLMs have been run without an OS (UEFI applications, and a hand-written x86 kernel for one model). GGUFC combines three things that, as far as we know, had not been combined:
+
+1. **It compiles from GGUF**, the format the local-LLM community already uses. GGUF has no graph, so GGUFC carries architecture templates (llama, qwen2) and turns the file's metadata into a fixed program.
+2. **The model becomes the kernel.** The same GGUF compiles to an arm64 `Image` that QEMU or a stock U-Boot loads with `booti`, exactly like Linux, on boards without UEFI. The image sets up its own page tables, starts the other CPU cores, and answers on the serial console. Nothing else runs.
+3. **It stays honest against llama.cpp.** Every build is checked position by position against a pinned llama.cpp: exactly (to 1e-3) for F32, and statistically for quantized models (below).
+
+![Power on to first answer: Linux plus llama.cpp, against the GGUFC image booted directly by U-Boot](docs/boot-path.svg)
+
+## Performance: measured results and limitations
+
+Measured so far on the development machine (Apple M5 Max), with SmolLM2-135M in Q4_K_M, 4 threads, the same prompt for both engines ([result file](bench/results/20261204T063747Z-ggufc-smollm2-135m-instruct-q4_k_m-t4-prompt.json)):
+
+![Benchmark: GGUFC against llama.cpp, SmolLM2-135M Q4_K_M, 4 threads](docs/bench-smollm2-q4_k_m-t4.svg)
+
+| | llama.cpp b12952 | GGUFC | GGUFC ÷ llama.cpp |
+|---|---|---|---|
+| decode, tokens/s (higher is better) | 353 | 356 | 1.01× |
+| prefill, tokens/s (higher is better) | 809 | 1105 | 1.37× |
+| process start to first token (lower is better) | 258 ms | 136 ms | 0.52× |
+| peak RAM (lower is better) | 293 MB | 119 MB | 0.41× |
+| program code (lower is better) | 6,582 KB | 42 KB | 0.6% |
+
+What this supports:
+
+- **Same answers.** Every build passes the parity gates against llama.cpp (F32 within 1e-3; Q8_0 and Q4_K_M statistically, see below).
+- **Less memory, far less code, faster start.** These follow from the design, not from tuning, and hold in every result file so far.
+- **About the same speed per token.** Decode is limited by memory bandwidth, so we do not expect a large win, and we do not claim one. Per-token speed counts only when measured on the target board against llama.cpp with the same quantization and thread count.
+- **Not yet shown:** anything on real target hardware. The kernel image is tested in QEMU (and through stock U-Boot in QEMU). Booting on an RK3588 board is the next step.
+
+Figures are regenerated from result files with `python3 docs/make_figures.py bench/results/<file>.json`.
+
+> **Status: early.** Llama-style models (SmolLM2, Qwen2.5) work end to end in F32, Q8_0 and Q4_K_M, as a hosted library and as a bootable arm64 kernel image in QEMU. Nothing here is production ready.
+
+## What works today
+
+| | |
+|---|---|
+| Architectures | `llama`, `qwen2` (llama-style decoder; Qwen2 q/k/v biases and NEOX RoPE) |
+| Weight types | F32, Q8_0, and the Q4_K_M mix (Q4_K, Q5_0, Q6_K, Q8_0 in one file). The GGUF blocks are kept as they are ("exact" packing). When a tensor changes type between layers, the compiler emits one call per type, each guarded by a compile-time layer mask. |
+| Targets | Hosted: `host-generic` (portable C), `host-neon` (Apple silicon), `aarch64-neon-dotprod` (Cortex-A76 class, e.g. RK3588). Kernel image: `qemu-virt`, `raspi4` (tested in QEMU's `raspi4b`), `rk3588` (not yet run on hardware). See [Run it on a target](#run-it-on-a-target). |
+| Multicore | `cores = n` in the profile or `--cores n`: every matmul is split into fixed row ranges per core at compile time, with spin barriers between dependent kernels. Threads when hosted, PSCI `CPU_ON` in the kernel image. Tokens and logits are bit identical at 1, 2, 3 and 4 cores (`tests/multicore/check.sh`). |
+| Tested models | SmolLM2-135M-Instruct, Qwen2.5-0.5B-Instruct |
+| Tokenizer | Generated byte-level BPE with the `smollm` and `qwen2` pre-tokenizers, and the model's ChatML chat template. Identical token ids to llama.cpp on 2661 cases per model (scripts, emoji, numbers, contractions, whitespace, invalid UTF-8, fuzz), and identical chat prompts against the GGUF's own Jinja template. |
+| Freestanding | `make FREESTANDING=1` builds the model library with no libc and no libm. GGUFC ships `memcpy`, `memset`, `memmove`, `strlen`, `expf`, `sqrtf`, `fabsf` and `nearbyintf` in portable C, and `make check-freestanding` fails if anything is left undefined. |
+| F32 vs llama.cpp | Max logit difference on every position of 32 prompts, gate 1e-3: SmolLM2 6.9e-5 (NEON), 2.3e-4 (generic); Qwen2.5 2.5e-4 (NEON), 8.9e-4 (generic). |
+| Quantized vs llama.cpp | Q8_0 and Q4_K_M, both models, generic and NEON, 32 prompts (4096 generated positions each): all eight builds pass. See below. |
+
+### How quantized builds are checked
+
+llama.cpp does not agree with itself across its own valid kernel configurations. Its default (R: weight repacking on, flash attention off) and the configuration with both choices flipped (N: repacking off, flash attention on) pick different top tokens at 2 to 2.6% of positions, because of rounding alone. So a quantized build cannot be expected to match R exactly. Instead it must disagree with R no more than N does, position by position, teacher forced on the same tokens:
+
+1. It must not change R's top token significantly more often than N does (one-sided exact McNemar test, p ≥ 0.05).
+2. Its changes must not happen at larger top1-top2 margins than N's (one-sided Mann-Whitney test, p ≥ 0.05).
+3. The mean KL divergence from R must be below 0.01.
+
+These tests are calibrated against llama.cpp itself. Its third configuration (repacking off, flash attention off) goes through tests 1 and 2 as if it were a build. A test also passes when the build's p-value is at least llama.cpp's own, so the gate never asks for more than llama.cpp meets. This matters once: on Qwen2.5 Q4_K_M, llama.cpp's third configuration scores p 0.036 on test 1, exactly what our generic build scores.
+
+```mermaid
+flowchart LR
+    ids["same token ids<br/>(teacher forced)"] --> R["llama.cpp R<br/>repack on, FA off"]
+    ids --> N["llama.cpp N<br/>repack off, FA on"]
+    ids --> B["GGUFC build"]
+    R --> cmp{"per position:<br/>top-1 flips vs R"}
+    N --> cmp
+    B --> cmp
+    cmp --> gate["McNemar p ≥ 0.05<br/>Mann-Whitney p ≥ 0.05<br/>KL < 0.01"]
+```
+
+| build | McNemar p | Mann-Whitney p | KL mean | top-1 vs R (llama.cpp N vs R) |
+|---|---|---|---|---|
+| SmolLM2-135M Q8_0 generic | 0.877 | 0.659 | 2.2e-03 | 0.9775 (0.9751) |
+| SmolLM2-135M Q8_0 neon | 0.910 | 0.769 | 2.1e-03 | 0.9780 (0.9751) |
+| SmolLM2-135M Q4_K_M generic | 0.762 | 0.763 | 4.1e-03 | 0.9753 (0.9739) |
+| SmolLM2-135M Q4_K_M neon | 0.382 | 0.710 | 4.0e-03 | 0.9729 (0.9739) |
+| Qwen2.5-0.5B Q8_0 generic | 0.307 | 0.143 | 3.1e-03 | 0.9817 (0.9829) |
+| Qwen2.5-0.5B Q8_0 neon | 0.078 | 0.253 | 2.1e-03 | 0.9800 (0.9829) |
+| Qwen2.5-0.5B Q4_K_M generic | 0.036 (llama.cpp's own: 0.036) | 0.449 | 3.5e-03 | 0.9785 (0.9829) |
+| Qwen2.5-0.5B Q4_K_M neon | 0.078 | 0.276 | 3.8e-03 | 0.9795 (0.9829) |
+
+Raw results are in [`tests/parity/results/`](tests/parity/results/) (`p32-*.json`).
+
+## The model as the kernel
+
+With a profile that has `platform = "image"` (see [`targets/qemu-virt.toml`](targets/qemu-virt.toml)), the same output directory also builds an arm64 kernel image. QEMU's `-kernel` and U-Boot's `booti` load it like Linux. It sets up its own page tables, reads the device tree, answers on the serial console and can power off through PSCI. There is no OS, no libc and no allocator.
+
+```sh
+ggufc convert smollm2-135m-instruct-q8_0.gguf --target targets/qemu-virt.toml --ctx 2048 -o out/smol
+ggufc image out/smol          # build/image/model.img; needs clang, ld.lld, llvm-objcopy
+qemu-system-aarch64 -M virt -accel hvf -cpu host -m 1G -nographic \
+  -kernel out/smol/build/image/model.img \
+  -append "max_tokens=64 shutdown=1 prompt=What is the capital of France?"
+```
+
+```
+ggufc image: 94891012 bytes model RAM, MMU on after 0.122 ms
+The capital of France is Paris. It is a city that has been a beacon of culture, art, ...
+{"platform": "image", "n_prompt": 37, "n_gen": 64, ..., "first_token_ms_since_entry": 54.7, ...}
+```
+
+Without `prompt=` it reads questions from the console. The console driver is PL011 or 16550 (`console = "ns16550@0x..."`), set by the profile.
+
+### Booting with U-Boot
+
+For image targets the converter also writes `boot.cmd` and `boot.scr`, a U-Boot script (no `mkimage` needed). Put `boot.scr` and `model.img` on a partition U-Boot scans and its distro boot loads the image with `booti` and starts it with U-Boot's own device tree. If `weights.bin` is next to them, the script loads it as the initrd for the image built by `make image-initrd`. Bootargs come from the U-Boot variable `ggufc_args`.
+
+`tests/image/uboot.sh` runs this end to end: stock U-Boot 2025.01 for QEMU (Debian's `u-boot-qemu`) boots from a virtio disk. The answer is bit identical to the hosted build at 1 and 4 cores, with weights linked and as initrd.
+
+### Multicore image
+
+```sh
+ggufc convert smollm2-135m-instruct-q8_0.gguf --target targets/qemu-virt.toml --ctx 2048 --cores 4 -o out/smol4
+ggufc image out/smol4
+qemu-system-aarch64 -M virt -accel hvf -cpu host -smp 4 -m 1G -nographic -kernel out/smol4/build/image/model.img -append "prompt=Hi"
+```
+
+Core 0 starts the other CPUs listed in the device tree with PSCI `CPU_ON`. Each one turns on its MMU with core 0's page tables and waits for work. If there are fewer CPUs than the model was built for, the image halts with a message. `make -C out/smol image-initrd` builds a 47 KB image without the weights: the boot loader passes `weights.bin` as the initrd, and the image checks its size and CRC-32 before reading any weight.
+
+Measured on an Apple M5 Max with QEMU 11.1 + HVF, SmolLM2-135M Q8_0, ctx 2048, 128 tokens, median of 5 ([result file](bench/results/20261203T200631Z-image-img-qemu.json)):
+
+| | process start to first answer byte | decode tok/s |
+|---|---|---|
+| hosted process (macOS) | 53 ms | 300 |
+| kernel image, weights linked | 127 ms (55 ms of it from the image's first instruction) | 293 |
+| kernel image, weights as initrd | 117 ms (CRC-32 check of 138 MB included) | 298 |
+| kernel image, RAM in 4 KiB pages instead of 2 MiB blocks | 128 ms | 265 |
+
+The same at 4 cores (`--cores 4`, QEMU `-smp 4`, the hosted build with 4 threads; [result file](bench/results/20261203T212352Z-image-img-mc4.json)):
+
+| | process start to first answer byte | decode tok/s |
+|---|---|---|
+| hosted process (macOS, 4 threads) | 22 ms | 583 |
+| kernel image, weights linked | 91 ms (20 ms of it from the image's first instruction; all 4 cores up 0.28 ms after entry) | 522 |
+| kernel image, weights as initrd | 93 ms | 520 |
+| kernel image, RAM in 4 KiB pages | 93 ms | 496 |
+
+These are development numbers from a Mac, not from a target board.
+
+The rest of the image's time to first answer is QEMU creating the VM and loading the file. The image's outputs are bit identical to the hosted build: same generated tokens and same logits at every step, on 16 questions × 128 tokens, with weights linked and as initrd, at 1 and 4 cores (`tests/image/compare.sh`, transcripts in `tests/image/results/`).
+
+Every unknown architecture, tensor or quantization is a hard error. The compiler never guesses.
+
+## Run it on a target
+
+| Where | How | Status |
+|---|---|---|
+| Your machine (macOS, Linux; arm64 or x86) | `examples/smollm2/run.sh`, `examples/qwen2.5/run.sh`: a native program and C library | Works |
+| QEMU, booted as the kernel | `examples/qemu/run.sh model.gguf "question" [cores]` | Works: HVF on Apple silicon, KVM on arm64 Linux, TCG anywhere else (slow) |
+| QEMU through stock U-Boot | `tests/image/uboot.sh` (U-Boot loads `boot.scr`, then `booti`) | Works, bit identical to hosted |
+| RK3588 / RK3588S boards (Radxa Rock 5, Orange Pi 5, Radxa CM5, Turing RK1) | [`examples/rk3588`](examples/rk3588): profile `targets/rk3588.toml`. U-Boot runs `boot.scr` and boots the model with `booti`; the console is the debug UART at 1500000 baud | Same boot path works in QEMU. Not yet run on hardware |
+| Raspberry Pi 4 | [`examples/raspberry-pi`](examples/raspberry-pi): profile `targets/raspi4.toml`. The Pi firmware loads the model as its kernel; the console is the mini UART on GPIO 14/15 | Works and is bit identical to hosted in QEMU's `raspi4b`. Not yet run on a real Pi |
+| Firecracker, Cloud Hypervisor, Unikraft (one microVM per model or agent) | Planned: a `microvm` platform, with the weights shared read-only across VMs | Not started |
+
+Ready-made generated projects for SmolLM2 and Qwen2.5 on each of these targets are in [`examples/prebuilt`](examples/prebuilt). Their `weights.bin` files and the board images are downloads in the [release](https://github.com/antonellof/ggufc/releases/tag/examples-v1). For those you need only a C compiler and `make`; no Rust and no GGUF.
+
+QEMU in one command, with 4 cores and SmolLM2-135M Q4_K_M:
+
+```sh
+./examples/qemu/run.sh smollm2-135m-instruct-q4_k_m.gguf "What is the capital of France?" 4
+```
+
+```
+ggufc image: 47708216 bytes model RAM, MMU on after 0.127 ms, 4 cores up after 0.276 ms
+The capital of France is Paris.
+{"platform": "image", "n_prompt": 37, "n_gen": 8, ..., "first_token_ms_since_entry": 21.991, ...}
+```
+
+That last line is a development run on a Mac under QEMU + HVF, not a board measurement.
+
+## Example
+
+Requirements: a stable Rust toolchain, a C compiler, `make`. Get [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) as a Q8_0 GGUF, either downloaded or converted with llama.cpp's `convert_hf_to_gguf.py` and `llama-quantize`. Then:
+
+```sh
+./examples/smollm2/run.sh path/to/smollm2-135m-instruct-q8_0.gguf
+```
+
+```
+smollm2-135m-instruct-q8_0.gguf -> out/smollm2-example (host-neon, ctx 512, 30 layers)
+  RAM     24112132 bytes (23.00 MiB), sizeof(m_ctx): KV cache 22.50 MiB + activations 0.50 MiB
+  weights 144784448 bytes (138.08 MiB) in .rodata
+  ...
+The capital of France is Paris. It is a city that has been a beacon of culture, art, and innovation for centuries. ...
+```
+
+The RAM line is exact: it is `sizeof(m_ctx)`, the only memory the model uses, and the generated code does not compile if the two ever differ. `examples/qwen2.5/run.sh` does the same for Qwen2.5-0.5B-Instruct and takes a question:
+
+```sh
+./examples/qwen2.5/run.sh path/to/qwen2.5-0.5b-instruct-q8_0.gguf "Write a haiku about compilers."
+```
+
+Step by step:
+
+```sh
+cargo build --release
+ggufc inspect model.gguf                       # metadata, tensors, tokenizer
+ggufc convert model.gguf --target targets/host-neon.toml --ctx 2048 -o out/model
+ggufc build out/model                          # make -C out/model
+ggufc bench out/model --against model.gguf     # against llama.cpp, same prompt and threads
+out/model/build/model -p "Why is the sky blue?"  # one chat turn, greedy, printed as text
+```
+
+To see every compiler decision, print the IR after any pass:
+
+```sh
+ggufc convert model.gguf --target targets/host-neon.toml --ctx 2048 --dump-ir plan_memory
+```
+
+Passes in order: `template`, `infer_shapes`, `fold_constants`, `tie_weights`, `plan_kv_cache`, `lower`, `plan_memory`, `plan_cores`, `tokenizer`, `plan_weights`.
+
+## The generated library
+
+```c
+static m_ctx ctx;                          /* every buffer of the model, sizeof = M_RAM_BYTES */
+int n = 0;
+n += m_chat_prefix(M_ROLE_DEFAULT_SYSTEM, ids + n, M_CTX - n);  /* template's system turn */
+n += m_chat_prefix(M_ROLE_USER, ids + n, M_CTX - n);
+n += m_tokenize("Why is the sky blue?", ids + n, M_CTX - n);
+n += m_chat_prefix(M_ROLE_END, ids + n, M_CTX - n);
+n += m_chat_prefix(M_ROLE_ASSISTANT, ids + n, M_CTX - n);
+m_init(&ctx);
+m_eval(&ctx, ids, n, logits);              /* prefill, then one call per decode step */
+int32_t next = m_sample(logits, &cfg, &rng);
+m_detokenize(next, text, sizeof text);     /* the token's bytes */
+```
+
+Every function returns a negative error code instead of a count when a buffer is too small (checks left out above). Generation stops at `M_TOK_EOS` or `M_TOK_EOT`.
+
+A multicore build (`M_CORES` > 1) needs its workers first. Run `m_worker(&ctx, i)` on a thread or CPU for each `i` from 1 to `M_CORES - 1` before calling `m_eval`. These calls never return, and the context must start zeroed (a static one does). `m_eval` runs on core 0 and shares every matmul with them. The demo `main.c` does this with pthreads.
+
+Rules the generated code keeps:
+
+- No `malloc`, no variable length arrays, no recursion, no file I/O outside the demo `main.c`.
+- Every dimension is a compile-time constant.
+- Weights are `const` and live in `.rodata`.
+- The code compiles clean with `-std=c99 -Wall -Wextra -Wpedantic -Werror` on gcc and clang.
+- Output is deterministic: the same GGUF, target and compiler version give byte-identical files. Constants such as the RoPE tables are computed with the compiler's own math, not the host libm.
+
+## Roadmap
+
+1. **Generator**: llama and qwen2, F32/Q8_0, generated tokenizer and chat template, hosted on the Mac and aarch64, freestanding library.
+2. **The model is the kernel**: the same GGUF compiles to an arm64 kernel `Image` that QEMU or stock U-Boot boots in place of Linux. Works in QEMU, directly and through U-Boot.
+3. **Bare metal on RK3588** (prepared without the board: 16550 console, profile, U-Boot script, multicore through PSCI): power-on to first token, measured against Linux with llama.cpp.
+4. **Q4_K_M** (works, gates pass) and 1B-class models: Llama 3.2 1B compiles and runs (Llama 3 RoPE factors, `llama-bpe` tokenizer and chat template identical to llama.cpp), with its logit gates in progress. Then faster K-quant kernels.
+5. **Ready-made builds** (done for SmolLM2 and Qwen2.5): generated sources in [`examples/prebuilt`](examples/prebuilt), with `weights.bin` and board images as release downloads.
+6. **Instant-on**: a tiny model on a microcontroller answers while the SoC boots the large one.
+7. **Cells**: the same image as a microVM (Firecracker, Unikraft), many small agents sharing read-only weights.
+
+Speed per token is not claimed. Decode is bound by memory bandwidth, and any speed number will come with a result file in `bench/results/` from the same board, quantization and thread count as llama.cpp.
+
+## Repository
+
+```
+crates/ggufc-gguf     GGUF v3 reader
+crates/ggufc-arch     architecture templates: GGUF metadata and tensor names -> Model IR
+crates/ggufc-ir       Model IR, Kernel IR, passes, memory planner
+crates/ggufc-pack     weight packing into kernel layouts
+crates/ggufc-emit-c   C99 emitter
+crates/ggufc-cli      the ggufc command
+runtime/              C kernels (generic, NEON) with tests, tokenizer, fixed API, demo driver,
+                      platform layer (freestanding set, arm64 kernel image)
+targets/              one profile per CPU
+tests/parity/         logits comparison against a pinned llama.cpp
+bench/                benchmark scripts and raw results
+docs/                 README figures and the script that draws them from result files
+spike/                the hand-written C the generator was checked against (frozen)
+```
+
+Tests:
+
+```sh
+cargo test --workspace                     # model tests are skipped without the GGUF
+make -C runtime/kernels test               # SIMD kernels against the generic C kernels
+make -C runtime/platform test              # the freestanding set against libm (sqrtf bit exact)
+ggufc verify out/model --tag q4_k_m        # logits against llama.cpp (needs the reference set)
+QUANTS="q8_0 q4_k_m" tests/parity/ref32.sh # build the reference set (R and N) with the pinned llama.cpp
+python tests/parity/tok_compare.py out/model model.gguf   # token ids against llama.cpp
+```
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE).

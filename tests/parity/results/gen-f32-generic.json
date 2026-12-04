@@ -1,0 +1,85 @@
+{
+  "tag": "f32",
+  "spike": "out/smollm2-f32-generic/build/model_dump",
+  "prompts": [
+    {
+      "prompt": "p00",
+      "positions": 165,
+      "max_abs": 0.000209808349609375,
+      "max_abs_pos": 1,
+      "top1": 1.0,
+      "kl_mean": 2.516627728171159e-11,
+      "kl_max": 2.83846379491329e-10
+    },
+    {
+      "prompt": "p01",
+      "positions": 170,
+      "max_abs": 0.000209808349609375,
+      "max_abs_pos": 1,
+      "top1": 1.0,
+      "kl_mean": 1.7660017538822443e-11,
+      "kl_max": 2.83846379491329e-10
+    },
+    {
+      "prompt": "p02",
+      "positions": 168,
+      "max_abs": 0.000209808349609375,
+      "max_abs_pos": 1,
+      "top1": 1.0,
+      "kl_mean": 3.0846002983004335e-11,
+      "kl_max": 8.185205233030741e-10
+    },
+    {
+      "prompt": "p03",
+      "positions": 169,
+      "max_abs": 0.000209808349609375,
+      "max_abs_pos": 1,
+      "top1": 1.0,
+      "kl_mean": 2.361309262626346e-11,
+      "kl_max": 2.83846379491329e-10
+    },
+    {
+      "prompt": "p04",
+      "positions": 147,
+      "max_abs": 0.0002346038818359375,
+      "max_abs_pos": 0,
+      "top1": 1.0,
+      "kl_mean": 2.5738936226015334e-11,
+      "kl_max": 2.2932380744138546e-10
+    },
+    {
+      "prompt": "p05",
+      "positions": 146,
+      "max_abs": 8.58306884765625e-05,
+      "max_abs_pos": 142,
+      "top1": 1.0,
+      "kl_mean": 2.069286654389537e-11,
+      "kl_max": 1.0625014435367234e-10
+    },
+    {
+      "prompt": "p06",
+      "positions": 146,
+      "max_abs": 9.202957153320312e-05,
+      "max_abs_pos": 135,
+      "top1": 1.0,
+      "kl_mean": 2.302027587923914e-11,
+      "kl_max": 2.251953970933657e-10
+    },
+    {
+      "prompt": "p07",
+      "positions": 157,
+      "max_abs": 0.0001239776611328125,
+      "max_abs_pos": 99,
+      "top1": 1.0,
+      "kl_mean": 2.1032922419089737e-11,
+      "kl_max": 1.615178283518407e-10
+    }
+  ],
+  "max_abs": 0.0002346038818359375,
+  "top1_generated": 1.0,
+  "n_generated": 1024,
+  "kl_mean": 2.3497863664719607e-11,
+  "kl_max": 8.185205233030741e-10,
+  "gate": "F32 gate: max_abs 2.346e-04 < 0.001",
+  "pass": true
+}

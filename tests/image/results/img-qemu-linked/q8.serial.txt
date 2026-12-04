@@ -1,0 +1,11 @@
+ggufc image: 94891012 bytes model RAM, MMU on after 0.124 ms, 1 core
+To find 17 times 23, follow these steps:
+
+1. Multiply 17 by 23: 17 * 23 = 421
+2. Add 17 to 421: 421 + 17 = 438
+3. Divide 438 by 23: 438 / 23 = 17.75
+
+So, 17 times 23 is equal to 438.
+ids: 2068 1042 216 33 39 1711 216 34 35 28 1066 623 3301 42 1116 33 30 39403 318 216 33 39 411 216 34 35 42 216 33 39 1672 216 34 35 446 216 36 34 33 198 34 30 5419 216 33 39 288 216 36 34 33 42 216 36 34 33 1232 216 33 39 446 216 36 35 40 198 35 30 24019 216 36 35 40 411 216 34 35 42 216 36 35 40 2272 216 34 35 446 216 33 39 30 39 37 198 198 2931 28 216 33 39 1711 216 34 35 314 4037 288 216 36 35 40 30 2
+logits_crc32: 9974a4ab
+{"platform": "image", "n_prompt": 44, "n_gen": 113, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.044, "mmu_on_ms": 0.124, "weights": "linked", "cores": 1, "prefill_ms": 56.541, "first_token_ms_since_entry": 56.897, "decode_tok_s": 279.652, "ram_bytes": 94891012, "stack_used_bytes": 9848, "image_bytes": 245366784}

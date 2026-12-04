@@ -1,0 +1,5 @@
+<|im_start|>system
+You are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>
+<|im_start|>user
+I am preparing a short talk for a local history club about the trulli of Alberobello, the dry stone houses with conical roofs in Puglia, in the south of Italy. Please write an outline for a ten minute talk. Cover how the houses were built without mortar, why the roofs are conical, what the symbols painted on the roofs might mean, how the town became a UNESCO World Heritage Site, and what visitors can see today. Keep each section short and give me one surprising fact I can open with.<|im_end|>
+<|im_start|>assistant

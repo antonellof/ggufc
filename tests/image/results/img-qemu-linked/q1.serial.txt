@@ -1,0 +1,7 @@
+ggufc image: 94891012 bytes model RAM, MMU on after 0.130 ms, 1 core
+The capital of France is Paris. It is a city that has been a beacon of culture, art, and innovation for centuries. Paris is known for its iconic landmarks like the Eiffel Tower, Louvre Museum, Notre-Dame Cathedral, and Arc de Triomphe. It is also famous for its historical sites, such as the Louvre Museum, which houses the Mona Lisa, and the Arc de Triomphe, a monumental arch honoring the French national hero.
+
+Paris is a city that has a rich history, and its capital is a place where people from all over the world come to experience its beauty and culture
+ids: 504 3575 282 4649 314 7042 30 657 314 253 2240 338 553 719 253 37257 282 2517 28 984 28 284 5922 327 5034 30 7042 314 1343 327 624 13329 22387 702 260 414 46682 18669 28 5991 36462 5389 28 36702 29 52 513 20537 28 284 21271 367 12401 300 13474 30 657 314 597 4248 327 624 2844 3879 28 715 347 260 5991 36462 5389 28 527 6648 260 3692 81 24252 28 284 260 21271 367 12401 300 13474 28 253 24313 2457 25819 260 3432 2448 5913 30 198 198 38634 314 253 2240 338 553 253 3428 1463 28 284 624 3575 314 253 1379 837 701 429 511 690 260 905 1690 288 1786 624 6122 284 2517
+logits_crc32: 027bfe75
+{"platform": "image", "n_prompt": 37, "n_gen": 128, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.161, "mmu_on_ms": 0.130, "weights": "linked", "cores": 1, "prefill_ms": 52.924, "first_token_ms_since_entry": 53.280, "decode_tok_s": 221.891, "ram_bytes": 94891012, "stack_used_bytes": 9848, "image_bytes": 245366784}

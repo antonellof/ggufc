@@ -1,0 +1,22 @@
+#!/bin/sh
+# Generated code against the 32 prompt references (ref32.sh), both models, F32 and
+# the quantizations in QUANTS (default q8_0), generic and NEON targets. Results in results/p32-<model>-<wtype>-<isa>.json.
+#   MODELS=<dir with the GGUF files> [QUANTS="q8_0 q4_k_m"] [WTYPES=<all types>] [ONLY="llama3.2"] ./verify32.sh
+set -u
+cd "$(dirname "$0")/../.."
+export GGUFC_PYTHON=${GGUFC_PYTHON:-$PWD/.venv/bin/python}
+MODELS=${MODELS:-$HOME/Dev/ggufc-ref/models}
+G=target/release/ggufc
+cargo build --release -q
+for m in "smollm2 smollm2-135m-instruct" "qwen2.5 qwen2.5-0.5b-instruct" "llama3.2 llama-3.2-1b-instruct"; do
+    set -- $m
+    case " ${ONLY:-$1} " in *" $1 "*) ;; *) continue ;; esac
+    for w in ${WTYPES:-f32 ${QUANTS:-q8_0}}; do
+        for t in generic neon; do
+            d=out/p32-$1-$w-$t
+            $G convert "$MODELS/$2-$w.gguf" --target targets/host-$t.toml --ctx 2048 -o "$d" >/dev/null || exit 1
+            r=$($G verify "$d" --tag $w --ref tests/parity/out/p32/$1 --json tests/parity/results/p32-$1-$w-$t.json 2>&1 | grep -E "^(PASS|FAIL)")
+            echo "$1 $w $t: $r"
+        done
+    done
+done

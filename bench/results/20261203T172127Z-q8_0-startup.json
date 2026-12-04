@@ -1,0 +1,80 @@
+{
+  "date_utc": "20261203T172127Z",
+  "what": "process wall clock, 1 token prompt + 1 sampled token, ctx 2048, 1 thread, page cache warm",
+  "prompt_text": "Hello",
+  "prompt_ids": [
+    "19556"
+  ],
+  "runs": 10,
+  "statistic": "median",
+  "llama_cpp_commit": "445d5f041cfa5b8259e4854bdf20680a42edaf67",
+  "spike_git": "2536a2b560aef1a94e9469a6fa77e6e18d4100f7",
+  "commands": {
+    "llama.cpp": [
+      "<ref>/llama.cpp/build-cpu/bin/llama-completion",
+      "-m",
+      "<ref>/models/smollm2-135m-instruct-q8_0.gguf",
+      "-f",
+      "/var/folders/ld/5jyl_hyd0_72d6q_p5r67slm0000gn/T/tmp.qAaFuROhdj/p.txt",
+      "-c",
+      "2048",
+      "-t",
+      "1",
+      "-tb",
+      "1",
+      "--temp",
+      "0",
+      "-no-cnv",
+      "-ctk",
+      "f32",
+      "-ctv",
+      "f32",
+      "-fa",
+      "off",
+      "--no-warmup",
+      "--ignore-eos",
+      "-ngl",
+      "0",
+      "--no-display-prompt",
+      "-n",
+      "1"
+    ],
+    "spike": [
+      "spike/build/bin/q8_0-neon/spike",
+      "/var/folders/ld/5jyl_hyd0_72d6q_p5r67slm0000gn/T/tmp.qAaFuROhdj/p.ids",
+      "1",
+      "1"
+    ]
+  },
+  "median_ms": {
+    "llama.cpp": 100.592229,
+    "spike": 17.9058335
+  },
+  "llama_over_spike": 5.6178467760241375,
+  "raw_ms": {
+    "llama.cpp": [
+      97.745417,
+      99.37925,
+      100.45675,
+      101.452333,
+      102.422666,
+      99.77075,
+      100.421959,
+      101.122375,
+      100.839541,
+      100.727708
+    ],
+    "spike": [
+      17.214375,
+      17.93725,
+      17.874417,
+      17.335417,
+      19.098833,
+      19.153583,
+      19.051459,
+      16.463666,
+      17.349833,
+      19.419334
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWrite a Python function that checks if a number is prime.<|im_end|>\n<|im_start|>assistant\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nExplain in three sentences why the sky is blue.<|im_end|>\n<|im_start|>assistant\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nGive me a short recipe for pasta with tomato sauce.<|im_end|>\n<|im_start|>assistant\n
+Once upon a time, in a small village near the sea, there lived an old fisherman who
+The theory of general relativity, published by Albert Einstein in 1915, describes
+def fibonacci(n):\n    """Return the n-th Fibonacci number."""\n
+Le Puglie sono una regione dell'Italia meridionale. La città più grande è

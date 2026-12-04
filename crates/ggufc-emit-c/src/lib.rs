@@ -1,0 +1,677 @@
+//! C99 emitter. Prints a planned Kernel IR as a self-contained C project. It makes no
+//! decisions: kernels, buffers, offsets and constants all come from the Kernel IR.
+//!
+//! Files: model.h, model.c (generated eval_chunk/head_row + the fixed API), the kernel
+//! files of the ISA, weights.S, main.c (demo and logits dump driver), Makefile.
+//! weights.bin is written by ggufc-pack.
+
+use std::fmt::Write;
+
+use ggufc_ir::kernel::{Arg, BARRIER, Call, Elem, Isa, KernelIr, Plane, Row};
+
+const KERNELS_GENERIC: &str = include_str!("../../../runtime/kernels/generic.c");
+const KERNELS_NEON: &str = include_str!("../../../runtime/kernels/neon.c");
+const KERNELS_SYNC: &str = include_str!("../../../runtime/kernels/sync.c");
+const API_C: &str = include_str!("../../../runtime/lib/api.c");
+const MAIN_C: &str = include_str!("../../../runtime/lib/main.c");
+const WEIGHTS_S: &str = include_str!("../../../runtime/lib/weights.S");
+const RT_C: &str = include_str!("../../../runtime/platform/rt.c");
+const RT_H: &str = include_str!("../../../runtime/platform/rt.h");
+const TOKENIZER_C: &str = include_str!("../../../runtime/tokenizer/bpe.c");
+const UNICODE_FLAGS_H: &str = include_str!("../../../runtime/tokenizer/unicode_flags.h");
+
+/// C string literal; bytes outside printable ASCII as three digit octal escapes.
+fn c_string(s: &str) -> String {
+    let mut o = String::from("\"");
+    for b in s.bytes() {
+        match b {
+            b'"' => o.push_str("\\\""),
+            b'\\' => o.push_str("\\\\"),
+            b'\n' => o.push_str("\\n"),
+            b'?' => o.push_str("\\?"), /* no trigraphs */
+            0x20..=0x7e => o.push(b as char),
+            _ => o.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Provenance and build settings printed into the files.
+#[derive(Debug, Clone)]
+pub struct EmitInfo {
+    pub source: String,
+    pub target: String,
+    pub converter: String,
+    pub cc: String,
+    pub cflags: Vec<String>,
+    /// Also emit the arm64 kernel image build (platform "image").
+    pub image: Option<ImageInfo>,
+    /// CRC-32 of weights.bin (checked by an image that gets its weights from the loader).
+    pub weights_crc32: u32,
+}
+
+/// The image platform of a target profile: where the board's loader puts the image and
+/// which console it talks to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageInfo {
+    pub triple: String,
+    pub uart_base: u64,
+    /// None: PL011. Some(shift): 16550 with registers 1 << shift bytes apart.
+    pub ns16550_shift: Option<u32>,
+    pub ram_base: u64,
+    pub load_addr: u64,
+    pub stack_bytes: u64,
+    /// Where boot.cmd loads weights.bin for the image-initrd build (above everything the
+    /// linked image occupies; computed by the converter).
+    pub initrd_addr: u64,
+}
+
+/// U-Boot script: boot model.img from the partition the script is on, in place of Linux.
+fn boot_cmd(i: &ImageInfo, banner: &str) -> String {
+    format!(
+        r#"# {b}
+# U-Boot boot script (the converter also writes it as boot.scr, the script image distro
+# boot looks for). Put boot.scr and build/image/model.img on a partition U-Boot scans.
+# With weights.bin next to them, use build/image-initrd/model.img instead: the weights
+# are loaded as the initrd and checked (size, CRC-32) by the image.
+# Bootargs: set ggufc_args in the U-Boot environment, e.g.
+#   setenv ggufc_args "max_tokens=128 prompt=Why is the sky blue?"
+# The device tree is U-Boot's own (memory, cpus, psci, chosen are what the image reads).
+if test -z "${{ggufc_args}}"; then setenv ggufc_args "max_tokens=256"; fi
+setenv bootargs "${{ggufc_args}}"
+load ${{devtype}} ${{devnum}}:${{distro_bootpart}} 0x{load:x} model.img
+if test -e ${{devtype}} ${{devnum}}:${{distro_bootpart}} weights.bin; then
+    load ${{devtype}} ${{devnum}}:${{distro_bootpart}} 0x{initrd:x} weights.bin
+    setenv initrd_high 0xffffffffffffffff
+    booti 0x{load:x} 0x{initrd:x}:${{filesize}} ${{fdtcontroladdr}}
+else
+    booti 0x{load:x} - ${{fdtcontroladdr}}
+fi
+echo "ggufc: booti returned"
+"#,
+        b = banner.trim().trim_start_matches("/* ").trim_end_matches(" */"),
+        load = i.load_addr,
+        initrd = i.initrd_addr,
+    )
+}
+
+const IMAGE_PLATFORM_C: &str = include_str!("../../../runtime/platform/image/platform.c");
+const IMAGE_BOOT_S: &str = include_str!("../../../runtime/platform/image/boot_aarch64.S");
+const IMAGE_LD: &str = include_str!("../../../runtime/platform/image/image.ld");
+
+/// Makefile section of the image platform.
+fn image_make(i: &ImageInfo, cores: u32) -> String {
+    format!(
+        r#"
+# ---- the model as an arm64 kernel image (platform image) ----
+#   make image               build/image/model.img: arm64 Linux Image format, for
+#                            QEMU -kernel and U-Boot booti; bootargs in platform.c
+#   make image-initrd        build/image-initrd/model.img without the weights: pass
+#                            weights.bin as the initrd
+# Needs clang (any build: the same compiler as the hosted build gives bit identical
+# results), ld.lld and llvm-objcopy; override LD_LLD, OBJCOPY, SIZE for their paths.
+IMAGE_CC ?= $(CC) --target={triple}
+LD_LLD ?= ld.lld
+OBJCOPY ?= llvm-objcopy
+SIZE ?= llvm-size
+IMAGE_FLAGS = -fno-asynchronous-unwind-tables -mno-outline-atomics
+# measurement: make image I=build/image-4k IMAGE_DEFS=-DM_PAGE_4K maps RAM in 4 KiB pages
+IMAGE_DEFS ?=
+I = build/image
+
+image: $(I)/model.img
+
+$(I)/model.o: $(SRC)
+	@mkdir -p $(I)
+	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -DM_FREESTANDING -fno-math-errno -fno-stack-protector -fno-stack-check -c model.c -o $@
+
+$(I)/rt.o: rt.c rt.h
+	@mkdir -p $(I)
+	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -fno-stack-protector -fno-stack-check -c rt.c -o $@
+
+$(I)/platform.o: platform.c model.h
+	@mkdir -p $(I)
+	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -mstrict-align -fno-stack-protector $(IMAGE_DEFS) {uart} -c platform.c -o $@
+
+$(I)/boot.o: boot_aarch64.S
+	@mkdir -p $(I)
+	$(IMAGE_CC) -DM_TEXT_OFFSET=0x{toff:x} -c boot_aarch64.S -o $@
+
+$(I)/weights.o: weights.S weights.bin
+	@mkdir -p $(I)
+	$(IMAGE_CC) -DWEIGHTS_BIN='"weights.bin"' -c weights.S -o $@
+
+$(I)/model.elf: image.ld $(I)/boot.o $(I)/platform.o $(I)/model.o $(I)/rt.o $(I)/weights.o
+	$(LD_LLD) -T image.ld --defsym=M_LOAD_ADDR=0x{load:x} --defsym=M_STACK_BYTES=0x{stack:x} --defsym=M_CORES={cores} -nostdlib --gc-sections --no-undefined -o $@ $(I)/boot.o $(I)/platform.o $(I)/model.o $(I)/rt.o $(I)/weights.o
+
+$(I)/model.img: $(I)/model.elf
+	$(OBJCOPY) -O binary $< $@
+	$(SIZE) -A $<
+
+# image-initrd: the same without the weights inside (tens of KB); the boot loader
+# passes weights.bin as the initrd and the image checks its size and CRC-32 first.
+J = build/image-initrd
+EXT = -DM_WEIGHTS_EXTERNAL
+
+image-initrd: $(J)/model.img
+
+$(J)/model.o: $(SRC)
+	@mkdir -p $(J)
+	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -DM_FREESTANDING -fno-math-errno -fno-stack-protector -fno-stack-check -c model.c -o $@
+
+$(J)/platform.o: platform.c model.h
+	@mkdir -p $(J)
+	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -ffreestanding -mstrict-align -fno-stack-protector {uart} -c platform.c -o $@
+
+$(J)/model.elf: image.ld $(I)/boot.o $(J)/platform.o $(J)/model.o $(I)/rt.o
+	$(LD_LLD) -T image.ld --defsym=M_LOAD_ADDR=0x{load:x} --defsym=M_STACK_BYTES=0x{stack:x} --defsym=M_CORES={cores} -nostdlib --gc-sections --no-undefined -o $@ $(I)/boot.o $(J)/platform.o $(J)/model.o $(I)/rt.o
+
+$(J)/model.img: $(J)/model.elf
+	$(OBJCOPY) -O binary $< $@
+	$(SIZE) -A $<
+
+.PHONY: image image-initrd
+"#,
+        triple = i.triple,
+        uart = match i.ns16550_shift {
+            None => format!("-DM_UART_BASE=0x{:x}ul", i.uart_base),
+            Some(s) => format!("-DM_UART_BASE=0x{:x}ul -DM_UART_NS16550 -DM_UART_SHIFT={s}", i.uart_base),
+        },
+        toff = i.load_addr - i.ram_base,
+        load = i.load_addr,
+        stack = i.stack_bytes,
+    )
+}
+
+pub struct File {
+    pub name: &'static str,
+    pub text: String,
+}
+
+/// Shortest decimal that round trips, as a C float literal.
+fn cf(f: f32) -> String {
+    assert!(f.is_finite(), "non finite constant {f}");
+    let s = format!("{f:?}");
+    format!("{s}f")
+}
+
+fn plane_suffix(p: Plane) -> &'static str {
+    match p {
+        Plane::F => "F",
+        Plane::Q => "Q",
+        Plane::D => "D",
+        Plane::B => "B",
+    }
+}
+
+fn wname(key: &str, p: Plane) -> String {
+    format!("W_{}_{}", key.to_uppercase(), plane_suffix(p))
+}
+
+fn arena_field(e: Elem) -> &'static str {
+    match e {
+        Elem::F32 => "a_f32",
+        Elem::I8 => "a_i8",
+        Elem::U16 => "a_u16",
+    }
+}
+
+fn arg(k: &KernelIr, a: &Arg) -> String {
+    match a {
+        Arg::Buf(b, row) => {
+            let buf = &k.bufs[b.0 as usize];
+            let base = format!("c->{} + {}", arena_field(buf.elem), buf.offset.expect("planned"));
+            match row {
+                Row::Token => format!("{base} + b * {}", buf.width),
+                Row::First => base,
+                Row::Sel => format!("{base} + r * {}", buf.width),
+            }
+        }
+        Arg::BufAll(b) => {
+            let buf = &k.bufs[b.0 as usize];
+            format!("c->{} + {}", arena_field(buf.elem), buf.offset.expect("planned"))
+        }
+        Arg::W { key, plane, layer } => {
+            let mac = match plane {
+                Plane::F => "WF",
+                Plane::Q => "WQ",
+                Plane::D => "WD",
+                Plane::B => "WB",
+            };
+            format!("{mac}({}{})", wname(key, *plane), if *layer { "[l]" } else { "" })
+        }
+        Arg::Int(i) => i.to_string(),
+        Arg::Float(f) => cf(*f),
+        Arg::Nb => "nb".into(),
+        Arg::Tok => "tok[b]".into(),
+        Arg::NPos => "p0 + b + 1".into(),
+        Arg::RopeCos => "WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF".into(),
+        Arg::RopeSin => "WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF".into(),
+        Arg::KCacheLayer => "&c->k_cache[l][0][0]".into(),
+        Arg::VCacheLayer => "&c->v_cache[l][0][0]".into(),
+        Arg::KCacheRow => "c->k_cache[l][p0 + b]".into(),
+        Arg::VCacheRow => "c->v_cache[l][p0 + b]".into(),
+        Arg::Att => "c->a_f32".into(),
+        Arg::Logits => "logits".into(),
+    }
+}
+
+fn call(k: &KernelIr, c: &Call, indent: &str) -> String {
+    let args: Vec<String> = c.args.iter().map(|a| arg(k, a)).collect();
+    let body = format!("{}({});", c.kernel, args.join(", "));
+    let body = if c.per_token { format!("for (int b = 0; b < nb; b++) {body}") } else { body };
+    format!("{indent}{}{body}\n", guard(c))
+}
+
+/// `if (...) ` for a call that runs only in some layers, else empty.
+fn guard(c: &Call) -> String {
+    match c.layers {
+        Some(m) => format!("if ((0x{m:x}ULL >> l) & 1) "),
+        None => String::new(),
+    }
+}
+
+/// Distinct row cut vectors of the split calls, in first use order (the m_cuts table).
+fn cut_table(k: &KernelIr) -> Vec<Vec<u32>> {
+    let mut t: Vec<Vec<u32>> = vec![];
+    for c in k.prologue.iter().chain(&k.layer).chain(&k.head) {
+        if let Some(sp) = &c.split
+            && !t.contains(&sp.cuts)
+        {
+            t.push(sp.cuts.clone());
+        }
+    }
+    t
+}
+
+/// A call list of a multicore model: runs of serial calls under `if (core == 0)`,
+/// barriers, and split calls on the core's rows m_cuts[i][core] .. m_cuts[i][core + 1].
+fn calls_mc(k: &KernelIr, list: &[Call], cuts: &[Vec<u32>], indent: &str) -> String {
+    let mut s = String::new();
+    let mut serial = false;
+    for c in list {
+        let is_serial = c.kernel != BARRIER && c.split.is_none();
+        if serial && !is_serial {
+            let _ = writeln!(s, "{indent}}}");
+        }
+        if is_serial && !serial {
+            let _ = writeln!(s, "{indent}if (core == 0) {{");
+        }
+        serial = is_serial;
+        if is_serial {
+            s += &call(k, c, &format!("{indent}    "));
+        } else if c.kernel == BARRIER {
+            let _ = writeln!(s, "{indent}{BARRIER}(&c->sync);");
+        } else {
+            let sp = c.split.as_ref().expect("split");
+            let i = cuts.iter().position(|x| *x == sp.cuts).expect("cut table");
+            let args: Vec<String> = c
+                .args
+                .iter()
+                .enumerate()
+                .map(|(j, a)| {
+                    if j == sp.rows_arg {
+                        return "r1 - r0".into();
+                    }
+                    let base = arg(k, a);
+                    match sp.shift.iter().find(|(n, _)| *n == j) {
+                        Some((_, 1)) => format!("{base} + r0"),
+                        Some((_, e)) => format!("{base} + (long)r0 * {e}"),
+                        None => base,
+                    }
+                })
+                .collect();
+            let _ = writeln!(
+                s,
+                "{indent}{}{{ const int r0 = m_cuts[{i}][core], r1 = m_cuts[{i}][core + 1]; {}({}); }}",
+                guard(c),
+                c.kernel,
+                args.join(", ")
+            );
+        }
+    }
+    if serial {
+        let _ = writeln!(s, "{indent}}}");
+    }
+    s
+}
+
+pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
+    let hp = &k.hp;
+    let wbytes = k.weights_bytes.ok_or("emit: run plan_weights first")?;
+    if k.arena.is_empty() {
+        return Err("emit: run plan_memory first".into());
+    }
+    let banner = format!(
+        "/* Generated by {} from {} for target {}. Do not edit. */\n",
+        info.converter, info.source, info.target
+    );
+    let arena = |e: Elem| k.arena_len(e);
+    let mc = k.cfg.cores > 1;
+
+    // ---- model.h ----
+    let mut h = banner.clone();
+    h += "#ifndef MODEL_H\n#define MODEL_H\n\n#include <stdint.h>\n\n";
+    for (name, v) in [
+        ("M_N_LAYER", hp.n_layer),
+        ("M_DIM", hp.dim),
+        ("M_FF", hp.ff),
+        ("M_N_HEAD", hp.n_head),
+        ("M_N_KV_HEAD", hp.n_kv_head),
+        ("M_HEAD_DIM", hp.head_dim),
+        ("M_KV_ROW", k.kv.row),
+        ("M_VOCAB", hp.vocab),
+        ("M_CTX", hp.ctx),
+        ("M_UBATCH", k.cfg.ubatch),
+        ("M_CORES", k.cfg.cores),
+        ("M_ROPE_HALF", hp.rope_dim / 2),
+    ] {
+        let _ = writeln!(h, "#define {name} {v}");
+    }
+    let _ = writeln!(h, "#define M_ARENA_F32 {}", arena(Elem::F32));
+    let _ = writeln!(h, "#define M_ARENA_I8 {}", arena(Elem::I8));
+    let _ = writeln!(h, "#define M_ARENA_U16 {}", arena(Elem::U16));
+    let _ = writeln!(h, "#define M_WEIGHTS_BYTES {wbytes}UL");
+    let _ = writeln!(h, "#define M_WEIGHTS_CRC32 0x{:08x}u /* CRC-32 (zlib) of weights.bin */\n", info.weights_crc32);
+    let tok = k.tok.as_ref().ok_or("emit: run add_tokenizer first")?;
+    h += "/* Tokenizer: end of sequence, end of an assistant turn (generation stops at either). */\n";
+    let _ = writeln!(h, "#define M_TOK_EOS {}\n#define M_TOK_EOT {}", tok.eos, tok.chat.eot);
+    h += "/* Chat pieces for m_chat_prefix: role headers, end of turn, and the system turn the\n * template adds when a conversation has none (empty if it adds none). */\n";
+    h += "#define M_ROLE_SYSTEM 0\n#define M_ROLE_USER 1\n#define M_ROLE_ASSISTANT 2\n#define M_ROLE_END 3\n#define M_ROLE_DEFAULT_SYSTEM 4\n";
+    h += "/* 1: the template trims message content (leading and trailing whitespace); a caller\n * of m_tokenize for a message trims it first. The system pieces open with BOS when\n * the model adds one. */\n";
+    let _ = writeln!(h, "#define M_CHAT_TRIM {}\n", i64::from(tok.chat.trim));
+    if mc {
+        h += "/* Multicore state (M_CORES > 1): the barrier and the job core 0 hands to the\n * workers. Zero before the workers start (a static m_ctx is). */\n";
+        h += "typedef struct m_sync {\n    uint32_t count, gen; /* barrier */\n    uint32_t job, kind;  /* job counter and kind */\n    int32_t nb, row, p0;\n    uint32_t ready;      /* workers started (platform start up check) */\n    const int32_t *tok;\n    float *logits;\n} m_sync;\n\n";
+    }
+    h += "/* Every buffer of the model. Statically sized; the caller owns one instance\n * (normally a static variable). No other memory is used. */\nstruct m_ctx {\n";
+    if mc {
+        h += "    m_sync sync;  /* multicore: barrier and job state, must start zeroed */\n";
+    }
+    h += "    int32_t pos; /* tokens in the KV cache */\n";
+    h += "    float k_cache[M_N_LAYER][M_CTX][M_KV_ROW];\n    float v_cache[M_N_LAYER][M_CTX][M_KV_ROW];\n";
+    h += "    float a_f32[M_ARENA_F32];    /* activations, offsets planned at convert time */\n";
+    h += "    int8_t a_i8[M_ARENA_I8];     /* activations quantized to Q8_0 */\n";
+    h += "    uint16_t a_u16[M_ARENA_U16]; /* their fp16 scales */\n";
+    h += "#ifdef LOGITS_DUMP\n    float logits[M_VOCAB];\n#endif\n};\ntypedef struct m_ctx m_ctx;\n\n";
+    h += r#"typedef struct m_sample_cfg {
+    float temperature; /* <= 0: greedy */
+    int top_k;         /* 1..M_SAMPLE_MAX_K, used when temperature > 0 */
+    float top_p;       /* (0, 1], applied after top_k */
+} m_sample_cfg;
+#define M_SAMPLE_MAX_K 64
+
+#define M_RAM_BYTES ((unsigned long)sizeof(m_ctx))
+
+#define M_ERR_CTX_FULL (-1)
+#define M_ERR_ARG (-2)
+#define M_ERR_UNSUPPORTED (-3)
+
+void m_init(m_ctx *c); /* empties the KV cache (pos = 0); stale entries are never read */
+int m_tokenize(const char *text, int32_t *out, int max);
+int m_detokenize(int32_t tok, char *out, int max);
+int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits); /* logits: M_VOCAB floats, last token */
+int32_t m_sample(const float *logits, const m_sample_cfg *cfg, uint32_t *rng);
+int m_chat_prefix(int role, int32_t *out, int max);
+#if M_CORES > 1
+/* Run by the platform on each of cores 1 .. M_CORES - 1 (a thread or a started CPU)
+ * after the context is zeroed; never returns. m_eval runs on core 0 and shares every
+ * matmul with the workers. */
+void m_worker(m_ctx *c, int core);
+#endif
+
+#ifdef LOGITS_DUMP
+/* Defined by the application. Called once per evaluated position. */
+void m_logits_hook(int32_t pos, const float *logits);
+#endif
+
+#endif
+"#;
+
+    // ---- model.c ----
+    let mut c = banner.clone();
+    c += "#include \"model.h\"\n\n#include <stdint.h>\n\n#include \"kernels_generic.c\"\n";
+    if k.cfg.isa == Isa::Neon {
+        c += "#include \"kernels_neon.c\"\n";
+    }
+    if mc {
+        c += "#include \"kernels_sync.c\"\n";
+    }
+    c += "\n/* weights.bin: linked in (weights.S), or M_WEIGHTS_EXTERNAL: placed by the platform\n * (a loaded initrd), which sets m_weights_base after checking size and CRC-32 */\n";
+    c += "#ifdef M_WEIGHTS_EXTERNAL\nextern const unsigned char *m_weights_base;\n#define M_WBASE m_weights_base\n#else\nextern const unsigned char m_weights[];\n#define M_WBASE m_weights\n#endif\n";
+    c += "#define WF(off) ((const float *)(const void *)(M_WBASE + (off)))\n";
+    c += "#define WQ(off) ((const int8_t *)(const void *)(M_WBASE + (off)))\n";
+    c += "#define WD(off) ((const uint16_t *)(const void *)(M_WBASE + (off)))\n";
+    c += "#define WB(off) ((const uint8_t *)(M_WBASE + (off)))\n\n";
+    c += "/* byte offsets of the weight planes in weights.bin */\n";
+    let mut done = std::collections::BTreeSet::new();
+    for w in &k.weights {
+        for p in &w.planes {
+            let name = wname(&w.key, p.plane);
+            if w.layer.is_none() {
+                let _ = writeln!(c, "#define {name} {}UL", p.offset.expect("planned"));
+            } else if done.insert(name.clone()) {
+                let offs: Vec<String> = (0..hp.n_layer)
+                    .map(|l| {
+                        k.weights
+                            .iter()
+                            .find(|x| x.key == w.key && x.layer == Some(l))
+                            .ok_or_else(|| format!("emit: {} missing in layer {l}", w.key))
+                            .and_then(|x| match x.planes.iter().find(|q| q.plane == p.plane) {
+                                Some(q) => q.offset.map(|o| format!("{o}UL")).ok_or_else(|| format!("emit: {} not planned", w.key)),
+                                None => Ok("0UL".into()), // another type in this layer: its calls are guarded off here
+                            })
+                    })
+                    .collect::<Result<_, _>>()?;
+                let _ = writeln!(c, "static const unsigned long {name}[M_N_LAYER] = {{{}}};", offs.join(", "));
+            }
+        }
+    }
+    let (rc, rs) = k.rope_offsets.ok_or("emit: run plan_weights first")?;
+    c += "\n/* RoPE angles folded at convert time, f32 [M_CTX][M_ROPE_HALF] in weights.bin */\n";
+    let _ = writeln!(c, "#define M_ROPE_COS {rc}UL\n#define M_ROPE_SIN {rs}UL");
+    let _ = writeln!(
+        c,
+        "\n/* the RAM the converter printed is sizeof(m_ctx): fails to compile otherwise (the\n * LOGITS_DUMP test build adds a logits buffer) */\n#ifndef LOGITS_DUMP\ntypedef char m_ram_is_exact[sizeof(m_ctx) == {}UL ? 1 : -1];\n#endif",
+        k.ctx_bytes()
+    );
+    c += "\n/* Tokenizer tables in weights.bin and constants */\n";
+    for (name, off) in &k.tok_offsets {
+        let _ = writeln!(c, "#define M_{}_OFF {off}UL", name.to_uppercase());
+    }
+    for (name, v) in tok.defines() {
+        if name == "M_TOK_EOS" || name == "M_TOK_EOT" {
+            continue;
+        }
+        let _ = writeln!(c, "#define {name} {v}{}", if name == "M_TOK_MERGE_MASK" { "u" } else { "" });
+    }
+    let pieces = [&tok.chat.system, &tok.chat.user, &tok.chat.assistant, &tok.chat.end, &tok.chat.default_system];
+    let _ = writeln!(c, "static const char *const m_chat_piece[5] = {{\n    {}\n}};", pieces.iter().map(|p| c_string(p)).collect::<Vec<_>>().join(",\n    "));
+    c += "\n#include \"unicode_flags.h\"\n#include \"tokenizer.c\"\n";
+    c += "\n/* Evaluate nb <= M_UBATCH tokens at positions c->pos .. c->pos + nb - 1. */\n";
+    if mc {
+        let cuts = cut_table(k);
+        c += "\n/* Rows of each split matmul per core: core i computes m_cuts[t][i] .. m_cuts[t][i + 1]\n * (multiples of 4: bit identical to one core) */\n";
+        let _ = writeln!(c, "static const int m_cuts[{}][M_CORES + 1] = {{", cuts.len().max(1));
+        for v in &cuts {
+            let _ = writeln!(c, "    {{{}}},", v.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+        }
+        c += "};\n";
+        c += "\n/* Evaluate nb <= M_UBATCH tokens at positions p0 .. p0 + nb - 1, run by every core;\n * core 0 runs the serial kernels and advances c->pos. */\n";
+        c += "static void eval_chunk(m_ctx *c, const int32_t *tok, int nb, int p0, int core) {\n";
+        c += &calls_mc(k, &k.prologue, &cuts, "    ");
+        c += "    for (int l = 0; l < M_N_LAYER; l++) {\n";
+        c += &calls_mc(k, &k.layer, &cuts, "        ");
+        c += "    }\n    if (core == 0) c->pos = p0 + nb;\n}\n\n";
+        c += "/* Output head for row r of the last chunk: final norm and logits; every core. */\n";
+        c += "static void head_row(m_ctx *c, int r, float *logits, int core) {\n";
+        c += &calls_mc(k, &k.head, &cuts, "    ");
+        c += "}\n\n";
+    } else {
+        c += "static void eval_chunk(m_ctx *c, const int32_t *tok, int nb) {\n    const int p0 = c->pos;\n";
+        for cl in &k.prologue {
+            c += &call(k, cl, "    ");
+        }
+        c += "    for (int l = 0; l < M_N_LAYER; l++) {\n";
+        for cl in &k.layer {
+            c += &call(k, cl, "        ");
+        }
+        c += "    }\n    c->pos = p0 + nb;\n}\n\n";
+        c += "/* Output head for row r of the last chunk: final norm and logits. */\n";
+        c += "static void head_row(m_ctx *c, int r, float *logits) {\n";
+        for cl in &k.head {
+            c += &call(k, cl, "    ");
+        }
+        c += "}\n\n";
+    }
+    c += API_C;
+
+    // ---- Makefile ----
+    let mk = format!(
+        r#"# Generated by {conv} from {src} for target {tgt}. Do not edit.
+#   make                     demo binary build/model
+#   make dump                logits dump binary build/model_dump (for ggufc verify)
+#   make FREESTANDING=1 ...  the model library without libc and libm (rt.c instead);
+#                            the demo driver still uses the host C library
+#   make check-freestanding  links the library (model, rt, weights) on its own and
+#                            fails if any symbol is left undefined
+ifeq ($(origin CC),default)
+CC = {cc}
+endif
+CFLAGS ?= {cflags}
+STRICT = -std=c99 -Wall -Wextra -Wpedantic -Werror -Wvla
+SRC = model.c model.h kernels_generic.c{neon}{sync} rt.h tokenizer.c unicode_flags.h
+FREESTANDING ?= 0
+
+ifeq ($(FREESTANDING),1)
+B = build/fs
+# No libc or libm headers or functions (rt.c provides the few used); the link check
+# below proves it. Not -ffreestanding: with clang it costs about 30 percent of decode
+# speed and changes no symbol the library needs. rt.c itself is built freestanding.
+LIBFLAGS = -DM_FREESTANDING -fno-math-errno -fno-stack-protector -fno-stack-check
+RT = $(B)/rt.o
+else
+B = build
+LIBFLAGS =
+RT =
+endif
+
+all: $(B)/model
+dump: $(B)/model_dump
+
+$(B)/weights.o: weights.S weights.bin
+	@mkdir -p $(B)
+	$(CC) -DWEIGHTS_BIN='"weights.bin"' -c weights.S -o $@
+
+$(B)/rt.o: rt.c rt.h
+	@mkdir -p $(B)
+	$(CC) $(STRICT) $(CFLAGS) -ffreestanding -fno-stack-protector -fno-stack-check -c rt.c -o $@
+
+$(B)/model.o: $(SRC)
+	@mkdir -p $(B)
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -c model.c -o $@
+
+$(B)/main.o: main.c model.h
+	@mkdir -p $(B)
+	$(CC) $(STRICT) $(CFLAGS) -c main.c -o $@
+
+$(B)/model: $(B)/model.o $(B)/main.o $(B)/weights.o $(RT)
+	$(CC) -o $@ $^ {libs}
+
+$(B)/model_dump.o: $(SRC)
+	@mkdir -p $(B)
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -DLOGITS_DUMP -c model.c -o $@
+
+$(B)/main_dump.o: main.c model.h
+	@mkdir -p $(B)
+	$(CC) $(STRICT) $(CFLAGS) -DLOGITS_DUMP -c main.c -o $@
+
+$(B)/model_dump: $(B)/model_dump.o $(B)/main_dump.o $(B)/weights.o $(RT)
+	$(CC) -o $@ $^ {libs}
+
+check-freestanding:
+	$(MAKE) FREESTANDING=1 build/fs/model.o build/fs/rt.o build/fs/weights.o
+	ld -r build/fs/model.o build/fs/rt.o build/fs/weights.o -o build/fs/libmodel.o
+	@u=$$(nm -u build/fs/libmodel.o); if [ -n "$$u" ]; then echo "undefined symbols:"; echo "$$u"; exit 1; fi
+	@echo "freestanding: build/fs/libmodel.o has no undefined symbols"
+
+clean:
+	rm -rf build
+
+.PHONY: all dump check-freestanding clean
+{image}"#,
+        conv = info.converter,
+        src = info.source,
+        tgt = info.target,
+        cc = info.cc,
+        cflags = info.cflags.join(" "),
+        neon = if k.cfg.isa == Isa::Neon { " kernels_neon.c" } else { "" },
+        sync = if mc { " kernels_sync.c" } else { "" },
+        libs = if mc { "-lm -lpthread" } else { "-lm" },
+        image = info.image.as_ref().map(|i| image_make(i, k.cfg.cores)).unwrap_or_default(),
+    );
+
+    let mut files = vec![
+        File { name: "model.h", text: h },
+        File { name: "model.c", text: c },
+        File { name: "kernels_generic.c", text: KERNELS_GENERIC.to_owned() },
+        File { name: "main.c", text: MAIN_C.to_owned() },
+        File { name: "weights.S", text: WEIGHTS_S.to_owned() },
+        File { name: "Makefile", text: mk },
+        File { name: "rt.c", text: RT_C.to_owned() },
+        File { name: "rt.h", text: RT_H.to_owned() },
+        File { name: "tokenizer.c", text: TOKENIZER_C.to_owned() },
+        File { name: "unicode_flags.h", text: UNICODE_FLAGS_H.to_owned() },
+    ];
+    if k.cfg.isa == Isa::Neon {
+        files.push(File { name: "kernels_neon.c", text: KERNELS_NEON.to_owned() });
+    }
+    if mc {
+        files.push(File { name: "kernels_sync.c", text: KERNELS_SYNC.to_owned() });
+    }
+    if let Some(img) = &info.image {
+        files.push(File { name: "platform.c", text: IMAGE_PLATFORM_C.to_owned() });
+        files.push(File { name: "boot_aarch64.S", text: IMAGE_BOOT_S.to_owned() });
+        files.push(File { name: "image.ld", text: IMAGE_LD.to_owned() });
+        files.push(File { name: "boot.cmd", text: boot_cmd(img, &banner) });
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn float_literals_round_trip() {
+        for f in [1.0f32, 0.125, 1e-5, -0.5403023, 100000.0, 3.4028235e38, 1.1754944e-38] {
+            let s = cf(f);
+            assert!(s.ends_with('f'));
+            assert_eq!(s.trim_end_matches('f').parse::<f32>().unwrap(), f);
+            assert!(s.contains('.') || s.contains('e'), "{s} is not a float literal");
+        }
+    }
+
+    #[test]
+    fn image_make_uses_the_profile_addresses() {
+        let i = ImageInfo { triple: "aarch64-none-elf".into(), uart_base: 0x0900_0000, ns16550_shift: None, ram_base: 0x4000_0000, load_addr: 0x4020_0000, stack_bytes: 1 << 20, initrd_addr: 0x5000_0000 };
+        let b = boot_cmd(&i, "/* Generated by test. Do not edit. */\n");
+        assert!(b.contains("load ${devtype} ${devnum}:${distro_bootpart} 0x40200000 model.img"), "{b}");
+        assert!(b.contains("booti 0x40200000 0x50000000:${filesize} ${fdtcontroladdr}"), "{b}");
+        assert!(b.starts_with("# Generated by test. Do not edit.\n"), "{b}");
+        let m = image_make(&i, 4);
+        let n = image_make(&ImageInfo { ns16550_shift: Some(2), uart_base: 0xfeb5_0000, ..i.clone() }, 1);
+        assert!(n.contains("-DM_UART_BASE=0xfeb50000ul -DM_UART_NS16550 -DM_UART_SHIFT=2"), "{n}");
+        for want in ["--target=aarch64-none-elf", "-DM_TEXT_OFFSET=0x200000", "--defsym=M_LOAD_ADDR=0x40200000", "--defsym=M_STACK_BYTES=0x100000", "--defsym=M_CORES=4", "-DM_UART_BASE=0x9000000ul", "image-initrd:", "-DM_WEIGHTS_EXTERNAL"] {
+            assert!(m.contains(want), "missing {want}");
+        }
+    }
+
+    #[test]
+    fn c_strings_escape_everything_but_printable_ascii() {
+        assert_eq!(c_string("a\"b\\c\n?"), r#""a\"b\\c\n\?""#);
+        assert_eq!(c_string("é"), r#""\303\251""#);
+        assert_eq!(c_string("<|im_start|>system\n"), r#""<|im_start|>system\n""#);
+    }
+}

@@ -1,0 +1,17 @@
+ggufc image: 94891064 bytes model RAM, MMU on after 0.137 ms, 4 cores up after 0.274 ms
+Here's a Python function that reverses a string:
+
+```python
+def reverse_string(s):
+    return s[::-1]
+```
+
+This function uses Python's slice notation `s[::-1]` to create a reversed copy of the input string. The `[::-1]` slice means "start at the end of the string and end at position 0, move with the step -1", effectively reversing the string.
+
+You can use this function like this:
+
+```python
+print(reverse_string("Hello World"))  # Outputs: "dlroW olleH"
+ids: 4590 506 253 5905 1517 338 10557 266 253 4928 42 198 198 3725 5367 198 1604 8535 79 5931 24 99 727 472 1003 262 43788 33 77 198 3725 198 198 1348 1517 2925 5905 506 17061 20431 2179 99 43788 33 77 80 288 1464 253 19275 3784 282 260 3007 4928 30 378 2179 43788 33 77 80 17061 1530 476 3738 418 260 1112 282 260 4928 284 1112 418 2548 216 32 28 1485 351 260 1833 731 33 1002 4025 34772 260 4928 30 198 198 2683 416 722 451 1517 702 451 42 198 198 3725 5367 198 3272 24 26700 79 5931 1470 19556 2260 11121 216 907 21367 99 42 476 20044 291 71 9922 290 56 18
+logits_crc32: 813c528d
+{"platform": "image", "n_prompt": 40, "n_gen": 128, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.052, "mmu_on_ms": 0.137, "weights": "linked", "cores": 4, "cores_up_ms": 0.274, "prefill_ms": 20.840, "first_token_ms_since_entry": 21.406, "decode_tok_s": 361.824, "ram_bytes": 94891064, "stack_used_bytes": 9776, "image_bytes": 249561088}

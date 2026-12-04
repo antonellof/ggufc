@@ -1,0 +1,25 @@
+# RK3588 / RK3588S modules (4x Cortex-A76 + 4x Cortex-A55) as a kernel image, booted by
+# U-Boot with the generated boot.scr. NOT YET TESTED ON HARDWARE: the console and the
+# memory layout follow the SoC's documented map and mainline U-Boot's defaults.
+#   console    UART2, the debug UART on the modules' headers (DesignWare 16550, 32 bit
+#              registers, 1500000 baud set by U-Boot)
+#   ram_base   DRAM starts at 0
+#   load_addr  256 MiB: U-Boot's booti puts a fixed-placement image at DRAM base +
+#              text_offset; clear of TF-A (low MiBs) and of U-Boot's own fdt_addr_r and
+#              ramdisk_addr_r. The device tree is U-Boot's own copy, near the top of the
+#              first bank.
+#   ram_bytes  the first DRAM bank below the 0xf0000000 peripheral hole
+# One core for now: the boot CPU is an A55 (cpu@0); which cores the static split should
+# use on this big.LITTLE SoC is decided with the first measurement on the board.
+name = "rk3588"
+isa = ["neon", "dotprod"]
+cc = "cc"
+cflags = ["-O3", "-mcpu=cortex-a76"]
+ubatch = 32
+align = 64
+platform = "image"
+triple = "aarch64-none-elf"
+console = "ns16550@0xfeb50000"
+ram_base = 0x0
+load_addr = 0x1000_0000
+ram_bytes = 0xf000_0000

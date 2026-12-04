@@ -1,0 +1,11 @@
+# Parity and conversion tooling. Reference engine: llama.cpp tag b12952
+# (commit 445d5f041cfa5b8259e4854bdf20680a42edaf67), built from source and
+# driven through tests/parity/llama_logits.c, not through Python bindings.
+--extra-index-url https://download.pytorch.org/whl/cpu
+numpy==2.2.6
+gguf==0.19.0
+torch==2.11.0
+transformers==4.57.6
+sentencepiece==0.2.1
+protobuf==4.25.8
+safetensors==0.8.0

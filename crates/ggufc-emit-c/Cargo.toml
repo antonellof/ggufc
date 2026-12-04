@@ -1,0 +1,10 @@
+[package]
+name = "ggufc-emit-c"
+description = "C99 emitter: prints the Kernel IR as a self-contained C project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ggufc-ir.workspace = true

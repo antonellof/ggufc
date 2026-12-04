@@ -1,0 +1,16 @@
+What is the capital of France?
+Write a Python function that checks if a number is prime.
+Explain in three sentences why the sky is blue.
+Give me a short recipe for pasta with tomato sauce.
+How many legs does a spider have?
+Translate into French: The weather is nice today.
+Write a haiku about the ocean.
+What is 17 times 23? Show your steps.
+List three uses of copper.
+Summarize the plot of Romeo and Juliet in two sentences.
+Write a Python function that reverses a string.
+Why is the sky blue?
+Give me a short tip for learning a new language.
+What is the difference between a virus and a bacterium?
+Explain recursion to a ten year old.
+Name the planets of the solar system in order.

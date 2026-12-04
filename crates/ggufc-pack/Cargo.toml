@@ -1,0 +1,11 @@
+[package]
+name = "ggufc-pack"
+description = "Weight packer: GGUF tensors to the kernel layouts planned in the Kernel IR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ggufc-gguf.workspace = true
+ggufc-ir.workspace = true

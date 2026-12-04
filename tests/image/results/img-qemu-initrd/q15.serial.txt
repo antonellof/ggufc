@@ -1,0 +1,11 @@
+ggufc image: 94891012 bytes model RAM, MMU on after 0.121 ms, 1 core
+Imagine you have a big box of toys, and you want to put them all together in a special way. You can't just put all the toys in one big box, because then you wouldn't have enough toys to play with. You can put them all together in a special way called a "stack."
+
+Here's how it works:
+
+You start with a big box of toys, and you put them all together in a special way. You put the toys in a big box that's like a big stack. Then, you put the toys in a special way that's like a big stack of blocks.
+
+
+ids: 4792 346 457 253 2066 3985 282 9173 28 284 346 1277 288 1830 601 511 1592 281 253 1767 970 30 1206 416 982 915 1830 511 260 9173 281 582 2066 3985 28 975 965 346 7336 982 457 2001 9173 288 1238 351 30 1206 416 1830 601 511 1592 281 253 1767 970 1217 253 476 8129 1270 198 198 4590 506 638 357 1806 42 198 198 2683 1120 351 253 2066 3985 282 9173 28 284 346 1830 601 511 1592 281 253 1767 970 30 1206 1830 260 9173 281 253 2066 3985 338 506 702 253 2066 10028 30 3875 28 346 1830 260 9173 281 253 1767 970 338 506 702 253 2066 10028 282 6703 30 198 198
+logits_crc32: 426c350e
+{"platform": "image", "n_prompt": 39, "n_gen": 128, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.161, "mmu_on_ms": 0.121, "weights": "initrd", "weights_checked_ms": 25.782, "cores": 1, "prefill_ms": 41.247, "first_token_ms_since_entry": 67.249, "decode_tok_s": 222.016, "ram_bytes": 94891012, "stack_used_bytes": 9896, "image_bytes": 98566144}

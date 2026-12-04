@@ -1,0 +1,16 @@
+ggufc image: 94891064 bytes model RAM, MMU on after 0.119 ms, 4 cores up after 25.522 ms
+The planets of the solar system are:
+
+1. Mercury
+2. Venus
+3. Earth
+4. Mars
+5. Jupiter
+6. Saturn
+7. Uranus
+8. Neptune
+
+These planets are the four largest in our solar system and are often referred to as the "outer planets" due to their distance from the Sun.
+ids: 504 9244 282 260 3693 817 359 42 1116 33 30 18593 198 34 30 16293 198 35 30 2591 198 36 30 7621 198 37 30 14713 198 38 30 16440 198 39 30 36985 198 40 30 30461 198 198 3902 9244 359 260 1876 3995 281 653 3693 817 284 359 1129 5124 288 347 260 476 26072 9244 18 1568 288 480 4052 429 260 5430 30 2
+logits_crc32: 7021b33c
+{"platform": "image", "n_prompt": 40, "n_gen": 72, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.059, "mmu_on_ms": 0.119, "weights": "initrd", "weights_checked_ms": 25.382, "cores": 4, "cores_up_ms": 25.522, "prefill_ms": 14.785, "first_token_ms_since_entry": 40.583, "decode_tok_s": 330.866, "ram_bytes": 94891064, "stack_used_bytes": 10000, "image_bytes": 102760448}

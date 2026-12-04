@@ -1,0 +1,5 @@
+ggufc image: 94891012 bytes model RAM, MMU on after 0.114 ms, 1 core
+Je suis ajouté à la vue d'une vue d'une vue, mais cela n'est pas très bon.
+ids: 46719 393 271 253 90 447 2756 25782 2618 386 546 287 23 1935 386 546 287 23 1935 386 546 28 283 10117 265 10945 304 23 381 40113 681 42623 14047 30 2
+logits_crc32: f9a0f0ff
+{"platform": "image", "n_prompt": 41, "n_gen": 35, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.100, "mmu_on_ms": 0.114, "weights": "initrd", "weights_checked_ms": 25.551, "cores": 1, "prefill_ms": 41.871, "first_token_ms_since_entry": 67.641, "decode_tok_s": 228.228, "ram_bytes": 94891012, "stack_used_bytes": 9896, "image_bytes": 98566144}

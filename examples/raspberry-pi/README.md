@@ -1,0 +1,40 @@
+# Raspberry Pi 4: boot the model instead of Linux
+
+The Pi's own firmware loads the compiled model as `kernel8.img` would be loaded, and the
+model answers on the serial console. There's no Linux and no SD card root filesystem.
+
+Status: the image boots and is bit identical to the hosted build in QEMU's `raspi4b`
+machine (`MACHINE=raspi4b tests/image/raspi3b/run.sh model.gguf`). **It has not yet run
+on a real Pi.** The Pi 4's Cortex-A72 has no dotprod, so the build uses the portable
+kernels on one core.
+
+## Build
+
+```sh
+ggufc convert smollm2-135m-instruct-q4_k_m.gguf --target targets/raspi4.toml --ctx 1024 -o out/pi4
+ggufc image out/pi4            # out/pi4/build/image/model.img
+```
+
+## SD card
+
+Format the card's first partition as FAT32, then copy:
+
+- from the [Raspberry Pi firmware](https://github.com/raspberrypi/firmware/tree/master/boot):
+  `start4.elf`, `fixup4.dat`, `bcm2711-rpi-4-b.dtb`
+- `out/pi4/build/image/model.img`
+- a `config.txt`:
+
+  ```
+  arm_64bit=1
+  enable_uart=1
+  kernel=model.img
+  kernel_address=0x200000
+  ```
+
+- a `cmdline.txt` (one line): `max_tokens=128 prompt=What is the capital of France?`.
+  Leave it empty to type questions on the console instead.
+
+## Console
+
+Connect a 3.3 V USB serial adapter to GPIO 14 (TX), GPIO 15 (RX) and GND, and open it at
+115200 baud, for example `screen /dev/ttyUSB0 115200`. Then power on the Pi.

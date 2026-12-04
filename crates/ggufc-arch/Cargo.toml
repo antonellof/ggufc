@@ -1,0 +1,11 @@
+[package]
+name = "ggufc-arch"
+description = "Architecture templates: GGUF metadata and tensor names to Model IR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ggufc-gguf.workspace = true
+ggufc-ir.workspace = true

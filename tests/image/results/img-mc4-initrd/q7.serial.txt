@@ -1,0 +1,8 @@
+ggufc image: 94891064 bytes model RAM, MMU on after 0.131 ms, 4 cores up after 25.500 ms
+The ocean's ethereal glow,
+A gentle caress on the waves' shore.
+Its depths, a realm of mystery,
+A realm of wonder, where the sky above.
+ids: 504 5065 506 297 1195 6918 14654 28 198 49 9154 1020 560 335 260 6147 23 10393 30 198 22695 16862 28 253 7815 282 10288 28 198 49 7815 282 4558 28 837 260 6376 2120 30 2
+logits_crc32: 1c3854d5
+{"platform": "image", "n_prompt": 38, "n_gen": 40, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.079, "mmu_on_ms": 0.131, "weights": "initrd", "weights_checked_ms": 25.363, "cores": 4, "cores_up_ms": 25.500, "prefill_ms": 14.470, "first_token_ms_since_entry": 40.250, "decode_tok_s": 327.352, "ram_bytes": 94891064, "stack_used_bytes": 10000, "image_bytes": 102760448}

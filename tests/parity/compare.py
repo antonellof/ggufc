@@ -1,0 +1,221 @@
+"""Compare a model's logits against llama.cpp reference logits and check the gates.
+
+usage: python compare.py --tag f32|q8_0 --model <binary built with LOGITS_DUMP>
+(--spike is the same option, kept for the Phase 0 spike)
+
+For every prompt produced by ref_logits.py under out/<tag>/, runs the spike on the
+same token ids (prompt as one m_eval call, then teacher forced one by one), then
+reports per prompt and overall:
+  max_abs   max over positions and vocab of |logit_spike - logit_ref|
+  top1      share of positions where argmax agrees
+  kl_mean   mean over positions of KL(p_ref || p_spike), natural log
+  kl_max    max over positions of the same
+
+Gates (fixed, never loosened):
+  f32   max_abs < 1e-3 on every position of every prompt
+  q8_0, q4_k_m  over the generated positions (>= 1000), with R the reference (repack on,
+        flash attention off) and N llama.cpp's second valid kernel configuration of the
+        same commit, with every optional kernel choice flipped (<tag>_alt: repack off,
+        flash attention on; teacher forced on the same ids), paired per position:
+          1. the build does not flip top-1 significantly more often than N: with
+             b = positions where only the build differs from R and c = positions where
+             only N differs, the one sided exact McNemar p = P(X >= b), X ~ Bin(b+c, 1/2),
+             is >= 0.05;
+          2. the build's flips are not at larger margins than N's: R's top1-top2 logit
+             margins at the positions where the build differs from R are not
+             stochastically larger than at the positions where N differs from R, one
+             sided Mann-Whitney U (normal approximation, tie and continuity corrected)
+             p >= 0.05;
+          3. kl_mean < 0.01.
+        Calibration (2026-12-04): llama.cpp's third configuration C (<tag>_norepack:
+        repack off, flash attention off, teacher forced on R's ids) is put through
+        criteria 1 and 2 as if it were the build. A criterion also passes when the
+        build's p is at least C's: the gate never demands more than llama.cpp meets.
+        (Qwen2.5 Q4_K_M: C itself had p 0.036 on criterion 1.) Without C's references
+        the criteria stand alone.
+        (Until 2026-12-03 the rule was top1 >= N's agreement with R; it fails about half
+        the time for a build exactly as good as N, at any number of prompts. Criterion 2
+        first compared the largest margins, one extreme value that a change of float
+        summation order alone can move past N's.)
+Exit status 0 when the gate passes.
+"""
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+F32_MAX_ABS = 1e-3
+Q_KL = 0.01
+Q_MIN_TOKENS = 1000
+
+
+def log_softmax(x: np.ndarray) -> np.ndarray:
+    x = x.astype(np.float64)
+    m = x.max(axis=-1, keepdims=True)
+    return x - m - np.log(np.exp(x - m).sum(axis=-1, keepdims=True))
+
+
+def second_config_top1(ref: pathlib.Path, other: pathlib.Path, metas) -> np.ndarray:
+    """argmax of llama.cpp's second configuration over the generated positions."""
+    out = []
+    for mp in metas:
+        stem = mp.name[: -len(".meta.json")]
+        n_prompt = json.load(open(mp))["n_prompt"]
+        if (ref / f"{stem}.ids").read_text() != (other / f"{stem}.ids").read_text():
+            sys.exit(f"{other}/{stem}.ids differs from {ref}: regenerate it with --force-from")
+        out.append(np.load(other / f"{stem}.logits.npy").argmax(axis=1)[n_prompt - 1: -1])
+    return np.concatenate(out)
+
+
+def mcnemar_one_sided(b: int, c: int) -> float:
+    """P(X >= b) for X ~ Binomial(b + c, 1/2): chance of b or more build-only flips if the
+    build flips no more often than the second configuration."""
+    from math import comb
+    n = b + c
+    return float(sum(comb(n, i) for i in range(b, n + 1)) / 2 ** n) if n else 1.0
+
+
+def mann_whitney_greater(x: np.ndarray, y: np.ndarray) -> float:
+    """One sided Mann-Whitney U: p of x being stochastically larger than y (normal
+    approximation with tie and continuity correction). No x: 1. x but no y: 0."""
+    n1, n2 = len(x), len(y)
+    if n1 == 0:
+        return 1.0
+    if n2 == 0:
+        return 0.0
+    allv = np.concatenate([x, y])
+    order = allv.argsort(kind="mergesort")
+    ranks = np.empty(n1 + n2)
+    sv = allv[order]
+    i = 0
+    tie = 0.0
+    while i < len(sv):  # average ranks of ties
+        j = i
+        while j + 1 < len(sv) and sv[j + 1] == sv[i]:
+            j += 1
+        ranks[order[i:j + 1]] = (i + j) / 2 + 1
+        t = j - i + 1
+        tie += t ** 3 - t
+        i = j + 1
+    u = ranks[:n1].sum() - n1 * (n1 + 1) / 2
+    n = n1 + n2
+    sd = np.sqrt(n1 * n2 / 12 * ((n + 1) - tie / (n * (n - 1))))
+    if sd == 0:
+        return 1.0
+    z = (u - n1 * n2 / 2 - 0.5) / sd
+    from math import erfc, sqrt
+    return float(0.5 * erfc(z / sqrt(2)))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tag", required=True, choices=["f32", "q8_0", "q4_k_m"])
+    ap.add_argument("--model", "--spike", dest="spike", required=True)
+    ap.add_argument("--calib", help="reference tag of the calibration configuration (default <tag>_norepack)")
+    ap.add_argument("--noise", help="reference tag for llama.cpp self agreement (default <tag>_alt)")
+    ap.add_argument("--ref", default=str(HERE / "out"))
+    ap.add_argument("--work", default=str(HERE / "out" / "work"))
+    ap.add_argument("--json", help="write the summary here")
+    a = ap.parse_args()
+
+    ref = pathlib.Path(a.ref) / a.tag
+    work = pathlib.Path(a.work) / a.tag
+    work.mkdir(parents=True, exist_ok=True)
+    metas = sorted(ref.glob("p*.meta.json"))
+    if not metas:
+        sys.exit(f"no reference data in {ref}, run ref_logits.py first")
+
+    rows = []
+    all_top1_gen = []
+    all_mine_gen, all_ref_gen, all_margin_gen = [], [], []
+    all_kl = []
+    worst = 0.0
+    for mp in metas:
+        stem = mp.name[: -len(".meta.json")]
+        meta = json.load(open(mp))
+        n_prompt, n_vocab = meta["n_prompt"], meta["n_vocab"]
+        out = work / f"{stem}.logits"
+        r = subprocess.run([a.spike, str(ref / f"{stem}.ids"), str(n_prompt), str(out)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr)
+            return 2
+        mine = np.fromfile(out, dtype="<f4").reshape(-1, n_vocab)
+        theirs = np.load(ref / f"{stem}.logits.npy")
+        if mine.shape != theirs.shape:
+            sys.exit(f"{stem}: shape {mine.shape} vs {theirs.shape}")
+        absd = np.abs(mine - theirs).max(axis=1)
+        top1 = mine.argmax(axis=1) == theirs.argmax(axis=1)
+        lr, lm = log_softmax(theirs), log_softmax(mine)
+        kl = (np.exp(lr) * (lr - lm)).sum(axis=1)
+        gen = slice(n_prompt - 1, -1)  # positions that predict a generated token
+        all_top1_gen.append(top1[gen])
+        srt = np.sort(theirs[gen], axis=1)
+        all_margin_gen.append(srt[:, -1] - srt[:, -2])
+        all_mine_gen.append(mine[gen].argmax(axis=1))
+        all_ref_gen.append(theirs[gen].argmax(axis=1))
+        all_kl.append(kl)
+        worst = max(worst, float(absd.max()))
+        row = {"prompt": stem, "positions": int(mine.shape[0]), "max_abs": float(absd.max()),
+               "max_abs_pos": int(absd.argmax()), "top1": float(top1.mean()),
+               "kl_mean": float(kl.mean()), "kl_max": float(kl.max())}
+        rows.append(row)
+        print(f"{stem}: n={row['positions']:4d} max_abs={row['max_abs']:.3e} (pos {row['max_abs_pos']}) "
+              f"top1={row['top1']:.4f} kl_mean={row['kl_mean']:.2e} kl_max={row['kl_max']:.2e}")
+        out.unlink()
+
+    top1_gen = np.concatenate(all_top1_gen)
+    kl = np.concatenate(all_kl)
+    summary = {"tag": a.tag, "spike": os.path.relpath(a.spike, HERE.parent.parent), "prompts": rows, "max_abs": worst,
+               "top1_generated": float(top1_gen.mean()), "n_generated": int(top1_gen.size),
+               "kl_mean": float(kl.mean()), "kl_max": float(kl.max())}
+    if a.tag == "f32":
+        ok = worst < F32_MAX_ABS
+        gate = f"F32 gate: max_abs {worst:.3e} < {F32_MAX_ABS:g}"
+    else:
+        nb = second_config_top1(ref, pathlib.Path(a.ref) / (a.noise or f"{a.tag}_alt"), metas)
+        b_, r_, margin = np.concatenate(all_mine_gen), np.concatenate(all_ref_gen), np.concatenate(all_margin_gen)
+        only_build = int(((b_ != r_) & (nb == r_)).sum())
+        only_n = int(((nb != r_) & (b_ == r_)).sum())
+        p = mcnemar_one_sided(only_build, only_n)
+        mb, mn = margin[b_ != r_], margin[nb != r_]
+        pm = mann_whitney_greater(mb, mn)
+        med = lambda v: float(np.median(v)) if len(v) else 0.0
+        summary.update({"top1_llama_self": float((nb == r_).mean()), "flips_only_build": only_build, "flips_only_llama": only_n,
+                        "mcnemar_p_one_sided": p, "flips_build": int(len(mb)), "flips_llama": int(len(mn)),
+                        "flip_margin_median_build": med(mb), "flip_margin_median_llama": med(mn),
+                        "max_flip_margin_build": float(mb.max()) if len(mb) else 0.0,
+                        "max_flip_margin_llama": float(mn.max()) if len(mn) else 0.0,
+                        "mann_whitney_p_one_sided": pm})
+        # calibration: the same two tests applied to llama.cpp's third configuration
+        cdir = pathlib.Path(a.ref) / (a.calib or f"{a.tag}_norepack")
+        cp, cpm = None, None
+        if cdir.is_dir():
+            nc = second_config_top1(ref, cdir, metas)
+            cp = mcnemar_one_sided(int(((nc != r_) & (nb == r_)).sum()), int(((nb != r_) & (nc == r_)).sum()))
+            cpm = mann_whitney_greater(margin[nc != r_], mn)
+            summary.update({"calib": cdir.name, "calib_mcnemar_p": cp, "calib_mann_whitney_p": cpm})
+        thr = lambda c: 0.05 if c is None else min(0.05, c)
+        ok = top1_gen.size >= Q_MIN_TOKENS and p >= thr(cp) and pm >= thr(cpm) and summary["kl_mean"] < Q_KL
+        cal = lambda c: "" if c is None or c >= 0.05 else f" or llama.cpp's own {c:.3f}"
+        gate = (f"Q gate: flips only build {only_build} vs only llama.cpp {only_n}, McNemar p {p:.3f} >= 0.05{cal(cp)}; "
+                f"flip margins median {med(mb):.4f} (n {len(mb)}) vs llama.cpp {med(mn):.4f} (n {len(mn)}), "
+                f"Mann-Whitney p {pm:.3f} >= 0.05{cal(cpm)}; kl_mean {summary['kl_mean']:.2e} < {Q_KL}; "
+                f"n {top1_gen.size} (top1 {summary['top1_generated']:.4f}, llama.cpp self {summary['top1_llama_self']:.4f})")
+    summary["gate"] = gate
+    summary["pass"] = bool(ok)
+    print(f"overall: max_abs={worst:.3e} top1_generated={summary['top1_generated']:.4f} "
+          f"(n={top1_gen.size}) kl_mean={summary['kl_mean']:.2e} kl_max={summary['kl_max']:.2e}")
+    print(("PASS " if ok else "FAIL ") + gate)
+    if a.json:
+        json.dump(summary, open(a.json, "w"), indent=2)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

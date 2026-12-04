@@ -1,0 +1,5 @@
+ggufc image: 94891012 bytes model RAM, MMU on after 0.108 ms, 1 core
+The answer to this question is "eight legs." Spiders have eight legs, which are typically referred to as legs or legs-like appendages. They have eight legs, which are typically referred to as legs or legs-like appendages.
+ids: 504 2988 288 451 1962 314 476 24258 7225 1270 1691 9881 457 4475 7225 28 527 359 3431 5124 288 347 7225 355 7225 29 2579 15323 969 30 1069 457 4475 7225 28 527 359 3431 5124 288 347 7225 355 7225 29 2579 15323 969 30 2
+logits_crc32: a638553a
+{"platform": "image", "n_prompt": 38, "n_gen": 50, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.041, "mmu_on_ms": 0.108, "weights": "linked", "cores": 1, "prefill_ms": 50.978, "first_token_ms_since_entry": 51.310, "decode_tok_s": 292.064, "ram_bytes": 94891012, "stack_used_bytes": 9848, "image_bytes": 245366784}

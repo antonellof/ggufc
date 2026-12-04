@@ -1,0 +1,14 @@
+/* Minimal device tree for the raspi3b test: RAM and /chosen (QEMU fills in bootargs
+ * from -append). No PSCI: single core. */
+/dts-v1/;
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+    memory@0 {
+        device_type = "memory";
+        reg = <0x0 0x3c000000>;
+    };
+    chosen {
+        bootargs = "";
+    };
+};

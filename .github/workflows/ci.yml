@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo build --release --workspace
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  kernels:
+    # NEON kernels against the generic C kernels, and the freestanding set
+    # (rt.c) against libm, with gcc and clang
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v5
+      - run: make -C runtime/kernels test CC=${{ matrix.cc }}
+      - run: make -C runtime/platform test CC=${{ matrix.cc }}

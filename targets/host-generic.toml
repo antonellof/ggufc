@@ -1,0 +1,7 @@
+# Any host with a C99 compiler. Portable C kernels only; the reference for kernel tests.
+name = "host-generic"
+isa = []
+cc = "cc"
+cflags = ["-O3"]
+ubatch = 32
+align = 64

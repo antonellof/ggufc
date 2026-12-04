@@ -1,0 +1,16 @@
+# Test profile, not a board target: QEMU's raspi3b machine, whose mini UART has the
+# 16550 register layout (data at register 0, line status at register 5, 32 bit
+# registers), to run the ns16550 console driver without hardware. Cortex-A53: no
+# dotprod, so the generic kernels. TCG only (slow): for the console and boot path.
+name = "raspi3b-ns16550"
+isa = []
+cc = "cc"
+cflags = ["-O2", "-mcpu=cortex-a53"]
+ubatch = 32
+align = 64
+platform = "image"
+triple = "aarch64-none-elf"
+console = "ns16550@0x3f215040"
+ram_base = 0x0
+load_addr = 0x0020_0000
+ram_bytes = 0x3c00_0000

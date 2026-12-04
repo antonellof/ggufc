@@ -1,0 +1,18 @@
+[package]
+name = "ggufc-cli"
+description = "ggufc command line: inspect, convert, build, verify, bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ggufc"
+path = "src/main.rs"
+
+[dependencies]
+ggufc-gguf.workspace = true
+ggufc-ir.workspace = true
+ggufc-arch.workspace = true
+ggufc-pack.workspace = true
+ggufc-emit-c.workspace = true

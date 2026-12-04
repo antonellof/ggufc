@@ -1,0 +1,7 @@
+# The development Mac (Apple M series, hosted). NEON + dotprod; i8mm if the CPU has it.
+name = "host-neon"
+isa = ["neon", "dotprod"]
+cc = "cc"
+cflags = ["-O3", "-mcpu=native"]
+ubatch = 32
+align = 64

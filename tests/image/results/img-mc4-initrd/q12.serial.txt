@@ -1,0 +1,9 @@
+ggufc image: 94891064 bytes model RAM, MMU on after 0.114 ms, 4 cores up after 26.405 ms
+The sky blue is a result of the way our eyes perceive light. When sunlight enters the Earth's atmosphere, it is scattered in all directions by tiny particles called molecules. These particles scatter the shorter wavelengths of light, such as blue and violet, more than the longer wavelengths, like red and orange.
+
+The blue light is scattered in all directions, but the blue light is scattered more than the red and orange light. This is why the sky appears blue to our eyes. The blue light is scattered more than the red and orange light because it has a shorter wavelength, which means it has a higher energy.
+
+The blue light
+ids: 504 6376 4461 314 253 966 282 260 970 653 3497 13461 1420 30 1550 8118 13351 260 2591 506 5264 28 357 314 13490 281 511 8939 411 5383 5469 1217 6756 30 1216 5469 15802 260 9895 20518 282 1420 28 715 347 4461 284 33871 28 540 670 260 2848 20518 28 702 2382 284 10245 30 198 198 504 4461 1420 314 13490 281 511 8939 28 564 260 4461 1420 314 13490 540 670 260 2382 284 10245 1420 30 669 314 1701 260 6376 4541 4461 288 653 3497 30 378 4461 1420 314 13490 540 670 260 2382 284 10245 1420 975 357 553 253 9895 18137 28 527 1530 357 553 253 2061 1439 30 198 198 504 4461 1420
+logits_crc32: 58eca300
+{"platform": "image", "n_prompt": 36, "n_gen": 128, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.053, "mmu_on_ms": 0.114, "weights": "initrd", "weights_checked_ms": 26.206, "cores": 4, "cores_up_ms": 26.405, "prefill_ms": 13.815, "first_token_ms_since_entry": 40.496, "decode_tok_s": 321.168, "ram_bytes": 94891064, "stack_used_bytes": 10000, "image_bytes": 102760448}

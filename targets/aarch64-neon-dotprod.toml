@@ -1,0 +1,8 @@
+# RK3588 / RK3588S (4x Cortex-A76 + 4x Cortex-A55), hosted. NEON + dotprod, no i8mm.
+# Built with -mcpu=cortex-a76 it also runs on the development Mac.
+name = "aarch64-neon-dotprod"
+isa = ["neon", "dotprod"]
+cc = "cc"
+cflags = ["-O3", "-mcpu=cortex-a76"]
+ubatch = 32
+align = 64

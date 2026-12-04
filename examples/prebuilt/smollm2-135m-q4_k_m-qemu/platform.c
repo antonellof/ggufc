@@ -1,0 +1,681 @@
+/* Image platform (aarch64): the compiled model as the kernel. Entered from
+ * boot_aarch64.S at EL1 with the MMU off; sets up translation (identity map, RAM in
+ * 2 MiB blocks with the weights read only, devices below), reads the device tree,
+ * answers on the console and optionally powers off through PSCI.
+ *
+ * Bootargs (device tree /chosen, QEMU -append, U-Boot bootargs), space separated:
+ *   max_tokens=N   tokens to generate per answer (default 256)
+ *   shutdown=1     power off after the first answer (PSCI SYSTEM_OFF)
+ *   hash=1         after each answer print the generated ids and a CRC32 chained over
+ *                  the logits of every step (compared bit for bit with the hosted build)
+ *   prompt=TEXT    the question; must be last, takes the rest of the line. Without it
+ *                  the image reads questions from the console, one per line.
+ *
+ * Weights: linked into the image (weights.S), or with M_WEIGHTS_EXTERNAL loaded by the
+ * boot loader as the initrd (QEMU -initrd, U-Boot booti <img> <initrd> <dtb>); then the
+ * image checks the initrd's size, alignment and CRC-32 against the values compiled into
+ * model.h and halts on a mismatch before any weight is read.
+ *
+ * Multicore models (M_CORES > 1): core 0 starts M_CORES - 1 more CPUs of the device
+ * tree's /cpus with PSCI CPU_ON at m_secondary_entry (boot_aarch64.S); each enables the
+ * MMU on core 0's tables and runs m_worker. The image halts if they do not come up.
+ *
+ * No heap, no recursion, no libc. Compiled with -mstrict-align (it runs before the MMU
+ * is on). Constants M_RAM_BASE, M_UART_BASE come from the target profile. */
+#include <stddef.h>
+#include <stdint.h>
+
+#include "model.h"
+
+#ifdef M_WEIGHTS_EXTERNAL
+#include <arm_acle.h>
+const unsigned char *m_weights_base;
+#endif
+
+#define SYSREG_READER(r)                              \
+    static uint64_t read_##r(void) {                  \
+        uint64_t v;                                   \
+        __asm__ volatile("mrs %0, " #r : "=r"(v));    \
+        return v;                                     \
+    }
+SYSREG_READER(cntvct_el0)
+SYSREG_READER(cntfrq_el0)
+SYSREG_READER(id_aa64mmfr0_el1)
+SYSREG_READER(sctlr_el1)
+#if M_CORES > 1
+SYSREG_READER(mpidr_el1)
+#endif
+#define SYSREG_W(r, v) __asm__ volatile("msr " #r ", %0" ::"r"((uint64_t)(v)))
+#define ISB() __asm__ volatile("isb" ::: "memory")
+#define DSB() __asm__ volatile("dsb sy" ::: "memory")
+
+extern char __image_start[], __image_end[], __weights_start[], __weights_end[];
+extern char __stack_bottom[], __stack_top[];
+
+/* the model context: not zeroed at boot (section .noinit), m_init sets what is read */
+static m_ctx ctx __attribute__((section(".noinit")));
+static float logits[M_VOCAB] __attribute__((section(".noinit")));
+static int32_t ids[M_CTX] __attribute__((section(".noinit")));
+
+/* ---- console: PL011 ---- */
+#ifdef M_UART_NS16550
+/* 16550 (8250, DesignWare APB UART): registers 1 << M_UART_SHIFT bytes apart, 32 bit
+ * accesses with shift 2, byte accesses with shift 0. The boot loader set the baud rate. */
+#if M_UART_SHIFT == 2
+#define UART_REG(r) (*(volatile uint32_t *)(M_UART_BASE + ((r) << 2)))
+#else
+#define UART_REG(r) (*(volatile uint8_t *)(M_UART_BASE + (r)))
+#endif
+#define UART_THR UART_REG(0) /* transmit holding / receive buffer */
+#define UART_LSR UART_REG(5) /* line status */
+#define UART_TX_FULL() (!(UART_LSR & (1u << 5))) /* THRE clear */
+#define UART_RX_EMPTY() (!(UART_LSR & 1u))       /* DR clear */
+#define UART_DR UART_THR
+#else
+/* PL011 */
+#define UART_DR (*(volatile uint32_t *)(M_UART_BASE + 0x00))
+#define UART_FR (*(volatile uint32_t *)(M_UART_BASE + 0x18))
+#define UART_TX_FULL() (UART_FR & (1u << 5))
+#define UART_RX_EMPTY() (UART_FR & (1u << 4))
+#endif
+
+static void putc_(char c) {
+    while (UART_TX_FULL()) {
+    }
+    UART_DR = (uint32_t)(unsigned char)c;
+}
+
+static void puts_(const char *s) {
+    for (; *s; s++) {
+        if (*s == '\n') putc_('\r');
+        putc_(*s);
+    }
+}
+
+static void putn(const char *s, int n) {
+    int i;
+    for (i = 0; i < n; i++) {
+        if (s[i] == '\n') putc_('\r');
+        putc_(s[i]);
+    }
+}
+
+static int getc_(void) {
+    while (UART_RX_EMPTY()) {
+    }
+    return (int)(UART_DR & 0xff);
+}
+
+static void put_u64(uint64_t v) {
+    char b[21];
+    int i = 20;
+    b[i] = 0;
+    do {
+        b[--i] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    puts_(b + i);
+}
+
+static void put_hex32(uint32_t v) {
+    int i;
+    for (i = 7; i >= 0; i--) putc_("0123456789abcdef"[(v >> (4 * i)) & 15]);
+}
+
+/* v / 1000 with three decimals */
+static void put_milli(uint64_t v) {
+    put_u64(v / 1000);
+    putc_('.');
+    putc_((char)('0' + v / 100 % 10));
+    putc_((char)('0' + v / 10 % 10));
+    putc_((char)('0' + v % 10));
+}
+
+/* ---- timer ---- */
+static uint64_t t_entry, freq;
+
+static uint64_t ticks(void) {
+    ISB();
+    return read_cntvct_el0();
+}
+
+/* microseconds between two counter values */
+static uint64_t us(uint64_t a, uint64_t b) { return (b - a) * 1000000u / freq; }
+
+/* ---- device tree (read only, before anything else can overwrite it) ---- */
+static uint32_t be32(const unsigned char *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+
+static uint64_t cells(const unsigned char *p, uint32_t n) { return n == 2 ? ((uint64_t)be32(p) << 32) | be32(p + 4) : be32(p); }
+
+static int streq(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+static int prefix(const char *s, const char *p) {
+    while (*p && *s == *p) s++, p++;
+    return !*p;
+}
+
+static char bootargs[1024];
+static int psci_smc;
+static uint64_t mem_base, mem_size, initrd_start, initrd_end;
+#define MAX_CPUS 16
+static uint64_t cpu_mpidr[MAX_CPUS]; /* reg of /cpus/cpu@*, device tree order */
+static int n_cpus;
+
+static int fdt_scan(const unsigned char *fdt) {
+    uint32_t off_struct, off_strings, ac = 2, sc = 1, cpus_ac = 1, p;
+    int depth = 0, in_chosen = 0, in_psci = 0, in_mem = 0, in_cpus = 0, in_cpu = 0;
+    if (!fdt || be32(fdt) != 0xd00dfeedu) return -1;
+    off_struct = be32(fdt + 8);
+    off_strings = be32(fdt + 12);
+    p = off_struct;
+    for (;;) {
+        const uint32_t tok = be32(fdt + p);
+        p += 4;
+        if (tok == 1) { /* begin node */
+            const char *name = (const char *)fdt + p;
+            uint32_t n = 0;
+            while (name[n]) n++;
+            p += (n + 4) & ~3u;
+            depth++;
+            in_chosen = depth == 2 && streq(name, "chosen");
+            in_psci = depth == 2 && prefix(name, "psci");
+            in_mem = depth == 2 && (streq(name, "memory") || prefix(name, "memory@")) && !mem_size;
+            if (depth == 2) in_cpus = streq(name, "cpus");
+            if (depth == 3) in_cpu = in_cpus && prefix(name, "cpu@");
+        } else if (tok == 2) { /* end node */
+            if (depth == 2) in_cpus = 0;
+            if (depth == 3) in_cpu = 0;
+            depth--;
+            in_chosen = in_psci = in_mem = 0;
+        } else if (tok == 3) { /* property */
+            const uint32_t len = be32(fdt + p), nameoff = be32(fdt + p + 4);
+            const char *name = (const char *)fdt + off_strings + nameoff;
+            const unsigned char *val = fdt + p + 8;
+            p += 8 + ((len + 3) & ~3u);
+            if (depth == 1 && streq(name, "#address-cells")) ac = be32(val);
+            if (depth == 1 && streq(name, "#size-cells")) sc = be32(val);
+            if (in_chosen && streq(name, "bootargs")) {
+                uint32_t i;
+                for (i = 0; i < len && i + 1 < sizeof bootargs && val[i]; i++) bootargs[i] = (char)val[i];
+                bootargs[i] = 0;
+            }
+            if (in_chosen && streq(name, "linux,initrd-start")) initrd_start = cells(val, len == 8 ? 2 : 1);
+            if (in_chosen && streq(name, "linux,initrd-end")) initrd_end = cells(val, len == 8 ? 2 : 1);
+            if (in_psci && streq(name, "method")) psci_smc = streq((const char *)val, "smc");
+            if (in_cpus && depth == 2 && streq(name, "#address-cells")) cpus_ac = be32(val);
+            if (in_cpu && depth == 3 && streq(name, "reg") && len >= 4 * cpus_ac && n_cpus < MAX_CPUS)
+                cpu_mpidr[n_cpus++] = cells(val, cpus_ac);
+            if (in_mem && streq(name, "reg") && len >= 4 * (ac + sc)) {
+                mem_base = cells(val, ac);
+                mem_size = cells(val + 4 * ac, sc);
+            }
+        } else if (tok == 4) { /* nop */
+        } else {
+            return tok == 9 ? 0 : -1;
+        }
+    }
+}
+
+/* ---- PSCI ---- */
+static void psci_system_off(void) {
+    register uint64_t x0 __asm__("x0") = 0x84000008u;
+    if (psci_smc) {
+        __asm__ volatile("smc #0" : "+r"(x0)::"memory");
+    } else {
+        __asm__ volatile("hvc #0" : "+r"(x0)::"memory");
+    }
+}
+
+/* ---- MMU: identity map, 4K granule, 39 bit VA, L1 1 GiB entries ---- */
+#define PT_VALID 1u
+#define PT_TABLE 3u
+#define PT_AF (1u << 10)
+#define PT_SH_INNER (3u << 8)
+#define PT_RO (2u << 6)
+#define PT_ATTR_DEV (0u << 2)
+#define PT_ATTR_MEM (1u << 2)
+#define PT_PXN (1ull << 53)
+#define PT_UXN (1ull << 54)
+#define GIB (1ull << 30)
+#define MIB2 (1ull << 21)
+#define PT_L2_TABLES 16 /* RAM mapped in 2 MiB blocks: up to 16 GiB */
+
+static uint64_t pt_l1[512] __attribute__((aligned(4096)));
+static uint64_t pt_l2[PT_L2_TABLES][512] __attribute__((aligned(4096)));
+#ifdef M_PAGE_4K
+/* measurement option: RAM in 4 KiB pages instead of 2 MiB blocks (up to 1 GiB) */
+#define PT_L3_TABLES 512
+static uint64_t pt_l3[PT_L3_TABLES][512] __attribute__((aligned(4096)));
+#endif
+
+static void mmu_enable(void);
+static int read_only(uint64_t pa, uint64_t lo, uint64_t hi) { return lo < hi && pa >= lo && pa + MIB2 <= hi; }
+
+static int mmu_on(void) {
+    const uint64_t ram_lo = mem_base & ~(GIB - 1);
+    const uint64_t ram_hi = (mem_base + mem_size) & ~(MIB2 - 1);
+    const uint64_t code_end = ((uint64_t)(uintptr_t)__weights_start + MIB2 - 1) & ~(MIB2 - 1);
+    const uint64_t w_lo = (uint64_t)(uintptr_t)__weights_start, w_hi = ((uint64_t)(uintptr_t)__weights_end + MIB2 - 1) & ~(MIB2 - 1);
+    uint64_t pa;
+    unsigned i, used = 0;
+    if ((ram_hi - ram_lo + GIB - 1) / GIB > PT_L2_TABLES || (ram_hi + GIB - 1) / GIB > 512) return -1;
+    /* devices: everything below the end of RAM that is not RAM, and the GiB of the
+     * console (a Raspberry Pi 4's peripherals sit at 0xfe000000, above its first bank) */
+    for (i = 0; i < 512; i++) {
+        pa = (uint64_t)i * GIB;
+        if (pa >= ram_lo && pa < ram_hi) {
+            pt_l1[i] = (uint64_t)(uintptr_t)pt_l2[used] | PT_TABLE;
+            used++;
+        } else if (pa < ram_hi || pa == ((uint64_t)M_UART_BASE & ~(GIB - 1))) {
+            pt_l1[i] = pa | PT_VALID | PT_AF | PT_ATTR_DEV | PT_PXN | PT_UXN;
+        } else {
+            pt_l1[i] = 0;
+        }
+    }
+#ifdef M_PAGE_4K
+    if (used * 512 > PT_L3_TABLES) return -1;
+#endif
+    for (i = 0; i < used * 512; i++) {
+        uint64_t a; /* attributes of this 2 MiB of RAM */
+        pa = ram_lo + (uint64_t)i * MIB2;
+        if (pa < mem_base || pa >= ram_hi) {
+            /* not RAM, in a GiB that has RAM: devices (RK3588's UART sits in the hole
+             * below 4 GiB, a Raspberry Pi's peripherals right above its RAM) */
+            pt_l2[i / 512][i % 512] = pa | PT_VALID | PT_AF | PT_ATTR_DEV | PT_PXN | PT_UXN;
+            continue;
+        } else if ((pa >= w_lo && pa < w_hi) || read_only(pa, initrd_start, initrd_end)) {
+            a = PT_AF | PT_SH_INNER | PT_ATTR_MEM | PT_RO | PT_PXN | PT_UXN; /* weights */
+        } else if (pa < code_end && pa + MIB2 > (uint64_t)(uintptr_t)__image_start) {
+            a = PT_AF | PT_SH_INNER | PT_ATTR_MEM | PT_UXN; /* code */
+        } else {
+            a = PT_AF | PT_SH_INNER | PT_ATTR_MEM | PT_PXN | PT_UXN; /* data */
+        }
+#ifdef M_PAGE_4K
+        {
+            unsigned k;
+            for (k = 0; k < 512; k++) pt_l3[i][k] = (pa + (uint64_t)k * 4096u) | a | 3u;
+            pt_l2[i / 512][i % 512] = (uint64_t)(uintptr_t)pt_l3[i] | PT_TABLE;
+        }
+#else
+        pt_l2[i / 512][i % 512] = pa | a | PT_VALID;
+#endif
+    }
+    DSB();
+    mmu_enable();
+    return 0;
+}
+
+/* Turn on translation with the tables in pt_l1. Reads no data in memory (core 0 wrote
+ * the tables with caches on; a worker core runs this with its MMU and caches off, and
+ * the table walks are cacheable and inner shareable, so they see core 0's writes). */
+static void mmu_enable(void) {
+    uint64_t parange, tcr, sctlr;
+    parange = read_id_aa64mmfr0_el1() & 0xf;
+    if (parange > 5) parange = 5;
+    SYSREG_W(mair_el1, 0x00ull | (0xffull << 8)); /* attr0 device nGnRnE, attr1 normal WB RA WA */
+    tcr = 25ull                                    /* T0SZ: 39 bit VA, walk starts at L1 */
+          | (1ull << 8) | (1ull << 10)             /* inner, outer write back */
+          | (3ull << 12)                           /* inner shareable */
+          | (1ull << 23)                           /* EPD1: no TTBR1 walks */
+          | (parange << 32);                       /* IPS */
+    SYSREG_W(tcr_el1, tcr);
+    SYSREG_W(ttbr0_el1, (uint64_t)(uintptr_t)pt_l1);
+    ISB();
+    __asm__ volatile("tlbi vmalle1\n dsb nsh\n isb" ::: "memory");
+    sctlr = read_sctlr_el1();
+    sctlr |= (1u << 0) | (1u << 2) | (1u << 12); /* M, C, I */
+    sctlr &= ~(uint64_t)(1u << 1);              /* no alignment faults */
+    SYSREG_W(sctlr_el1, sctlr);
+    ISB();
+}
+
+/* ---- the answer ---- */
+static uint32_t crc32_update(uint32_t c, const unsigned char *p, size_t n) {
+    size_t i;
+    int k;
+    c = ~c;
+    for (i = 0; i < n; i++) {
+        c ^= p[i];
+        for (k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+static int add(int role, const char *text, int *n) {
+    const int k = role >= 0 ? m_chat_prefix(role, ids + *n, M_CTX - *n) : m_tokenize(text, ids + *n, M_CTX - *n);
+    if (k < 0) return k;
+    *n += k;
+    return 0;
+}
+
+static int max_tokens = 256, shutdown_after, hash_mode;
+static uint64_t t_mmu, t_weights, t_first_answer_token;
+
+#ifdef M_WEIGHTS_EXTERNAL
+/* CRC-32 (zlib) with the ARMv8 CRC32 instructions; p is 64 byte aligned */
+static uint32_t crc32_hw(const unsigned char *p, uint64_t n) {
+    uint32_t c = 0xffffffffu;
+    uint64_t i = 0;
+    for (; i + 8 <= n; i += 8) c = __crc32d(c, *(const uint64_t *)(const void *)(p + i));
+    for (; i < n; i++) c = __crc32b(c, p[i]);
+    return ~c;
+}
+
+static int weights_from_initrd(void) {
+    const unsigned char *w = (const unsigned char *)(uintptr_t)initrd_start;
+    uint32_t crc;
+    if (!initrd_start || initrd_end <= initrd_start) {
+        puts_("ggufc: no initrd: this image loads its weights from the initrd\n");
+        return -1;
+    }
+    if (initrd_end - initrd_start != M_WEIGHTS_BYTES) {
+        puts_("ggufc: initrd is ");
+        put_u64(initrd_end - initrd_start);
+        puts_(" bytes, the weights are ");
+        put_u64(M_WEIGHTS_BYTES);
+        puts_("\n");
+        return -1;
+    }
+    if (initrd_start % 64) {
+        puts_("ggufc: initrd not 64 byte aligned\n");
+        return -1;
+    }
+    if (initrd_start < (uint64_t)(uintptr_t)__image_end && initrd_end > (uint64_t)(uintptr_t)__image_start) {
+        puts_("ggufc: initrd overlaps the image\n");
+        return -1;
+    }
+    crc = crc32_hw(w, M_WEIGHTS_BYTES);
+    if (crc != M_WEIGHTS_CRC32) {
+        puts_("ggufc: weights CRC-32 ");
+        put_hex32(crc);
+        puts_(", expected ");
+        put_hex32(M_WEIGHTS_CRC32);
+        puts_("\n");
+        return -1;
+    }
+    m_weights_base = w;
+    return 0;
+}
+#endif
+
+/* ---- worker cores ---- */
+#if M_CORES > 1
+extern char m_secondary_entry[];
+void m_platform_secondary(int core);
+static uint64_t t_cores;
+
+static int64_t psci_cpu_on(uint64_t mpidr, uint64_t entry, uint64_t context) {
+    register uint64_t x0 __asm__("x0") = 0xc4000003u; /* CPU_ON, SMC64 */
+    register uint64_t x1 __asm__("x1") = mpidr;
+    register uint64_t x2 __asm__("x2") = entry;
+    register uint64_t x3 __asm__("x3") = context;
+    if (psci_smc) {
+        __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)::"memory");
+    } else {
+        __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)::"memory");
+    }
+    return (int64_t)x0;
+}
+
+/* Workers: MMU on with core 0's tables, then the model's worker loop. */
+void m_platform_secondary(int core) {
+    mmu_enable();
+    m_worker(&ctx, core);
+}
+
+/* Start CPUs 1 .. M_CORES - 1 (the device tree's CPUs other than this one, in order)
+ * and wait up to one second for all of them to report ready. */
+static int start_cores(void) {
+    const uint64_t self = read_mpidr_el1() & 0xff00ffffffull;
+    const m_sync zero = {0};
+    uint64_t t0;
+    int i, core = 1;
+    ctx.sync = zero; /* .noinit: not zeroed at boot */
+    DSB();
+    for (i = 0; i < n_cpus && core < M_CORES; i++) {
+        int64_t rc;
+        if (cpu_mpidr[i] == self) continue;
+        rc = psci_cpu_on(cpu_mpidr[i], (uint64_t)(uintptr_t)m_secondary_entry, (uint64_t)core);
+        if (rc != 0) {
+            puts_("ggufc: PSCI CPU_ON failed for cpu ");
+            put_u64(cpu_mpidr[i]);
+            puts_("\n");
+            return -1;
+        }
+        core++;
+    }
+    if (core < M_CORES) {
+        puts_("ggufc: the device tree has ");
+        put_u64((uint64_t)n_cpus);
+        puts_(" cpus, the model is built for ");
+        put_u64(M_CORES);
+        puts_(" cores\n");
+        return -1;
+    }
+    t0 = ticks();
+    while (__atomic_load_n(&ctx.sync.ready, __ATOMIC_ACQUIRE) != (uint32_t)(M_CORES - 1)) {
+        if (us(t0, ticks()) > 1000000u) {
+            puts_("ggufc: worker cores did not start\n");
+            return -1;
+        }
+    }
+    t_cores = ticks();
+    return 0;
+}
+#else
+/* single core: the boot stub's worker entry is never started */
+void m_platform_secondary(int core);
+void m_platform_secondary(int core) { (void)core; }
+#endif
+
+static void stack_paint(void) {
+    volatile uint64_t *p = (volatile uint64_t *)(void *)__stack_bottom;
+    const uintptr_t sp = (uintptr_t)__builtin_frame_address(0) - 512;
+    while ((uintptr_t)p < sp) *p++ = 0x5a5a5a5a5a5a5a5aull;
+}
+
+static uint64_t stack_used(void) {
+    const uint64_t *p = (const uint64_t *)(const void *)__stack_bottom;
+    while ((const char *)p < __stack_top && *p == 0x5a5a5a5a5a5a5a5aull) p++;
+    return (uint64_t)(__stack_top - (const char *)p);
+}
+
+static void answer(const char *question) {
+    static char piece[256];
+#if M_CHAT_TRIM
+    static char tq[1024]; /* the template trims message content (jinja |trim) */
+    {
+        int a = 0, b = 0, j;
+        while (question[b]) b++;
+        while (a < b && (question[a] == ' ' || (question[a] >= '\t' && question[a] <= '\r'))) a++;
+        while (b > a && (question[b - 1] == ' ' || (question[b - 1] >= '\t' && question[b - 1] <= '\r'))) b--;
+        if (b - a > (int)sizeof tq - 1) b = a + (int)sizeof tq - 1;
+        for (j = a; j < b; j++) tq[j - a] = question[j];
+        tq[b - a] = 0;
+        question = tq;
+    }
+#endif
+    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    uint32_t rng = 1, crc = 0;
+    int n = 0, i, n_out = 0;
+    uint64_t t0, t1, t2;
+    t0 = ticks();
+    if (add(M_ROLE_DEFAULT_SYSTEM, 0, &n) || add(M_ROLE_USER, 0, &n) || add(-1, question, &n) || add(M_ROLE_END, 0, &n) ||
+        add(M_ROLE_ASSISTANT, 0, &n)) {
+        puts_("error: question too long\n");
+        return;
+    }
+    m_init(&ctx);
+    if (m_eval(&ctx, ids, n, logits) != 0) {
+        puts_("error: m_eval\n");
+        return;
+    }
+    t1 = ticks();
+    if (!t_first_answer_token) t_first_answer_token = t1;
+    for (i = 0; i < max_tokens && n + i < M_CTX; i++) {
+        const int32_t tok = m_sample(logits, &greedy, &rng);
+        int k;
+        if (hash_mode) crc = crc32_update(crc, (const unsigned char *)logits, sizeof logits);
+        ids[n + i] = tok;
+        n_out++;
+        if (tok == M_TOK_EOS || tok == M_TOK_EOT) break;
+        k = m_detokenize(tok, piece, (int)sizeof piece);
+        if (k > 0) putn(piece, k);
+        if (m_eval(&ctx, &tok, 1, logits) != 0) break;
+    }
+    t2 = ticks();
+    puts_("\n");
+    if (hash_mode) {
+        puts_("ids:");
+        for (i = 0; i < n_out; i++) {
+            putc_(' ');
+            put_u64((uint64_t)ids[n + i]);
+        }
+        puts_("\nlogits_crc32: ");
+        put_hex32(crc);
+        puts_("\n");
+    }
+    puts_("{\"platform\": \"image\", \"n_prompt\": ");
+    put_u64((uint64_t)n);
+    puts_(", \"n_gen\": ");
+    put_u64((uint64_t)n_out);
+    puts_(", \"counter_hz\": ");
+    put_u64(freq);
+    puts_(", \"entry_ms_since_counter_start\": ");
+    put_milli(us(0, t_entry));
+    puts_(", \"mmu_on_ms\": ");
+    put_milli(us(t_entry, t_mmu));
+#ifdef M_WEIGHTS_EXTERNAL
+    puts_(", \"weights\": \"initrd\", \"weights_checked_ms\": ");
+    put_milli(us(t_entry, t_weights));
+#else
+    puts_(", \"weights\": \"linked\"");
+#endif
+    puts_(", \"cores\": ");
+    put_u64(M_CORES);
+#if M_CORES > 1
+    puts_(", \"cores_up_ms\": ");
+    put_milli(us(t_entry, t_cores));
+#endif
+    puts_(", \"prefill_ms\": ");
+    put_milli(us(t0, t1));
+    puts_(", \"first_token_ms_since_entry\": ");
+    put_milli(us(t_entry, t1));
+    puts_(", \"decode_tok_s\": ");
+    put_milli(n_out > 1 && t2 > t1 ? (uint64_t)(n_out - 1) * 1000u * freq / (t2 - t1) : 0);
+    puts_(", \"ram_bytes\": ");
+    put_u64(M_RAM_BYTES);
+    puts_(", \"stack_used_bytes\": ");
+    put_u64(stack_used());
+    puts_(", \"image_bytes\": ");
+    put_u64((uint64_t)(__image_end - __image_start));
+    puts_("}\n");
+}
+
+static int parse_int(const char *s) {
+    int v = 0;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return v;
+}
+
+void m_platform_main(const unsigned char *dtb, uint64_t entry_ticks);
+
+/* fatal error: say so, power off if the bootargs asked for it, else stay halted */
+static void halt(const char *why) {
+    puts_(why);
+    puts_("ggufc: halted\n");
+    if (shutdown_after) psci_system_off();
+}
+
+/* bootargs: key=value ... prompt=rest of the line */
+static const char *parse_bootargs(void) {
+    const char *s = bootargs;
+    while (*s) {
+        while (*s == ' ') s++;
+        if (prefix(s, "prompt=")) return s + 7;
+        if (prefix(s, "max_tokens=")) max_tokens = parse_int(s + 11);
+        if (prefix(s, "shutdown=1")) shutdown_after = 1;
+        if (prefix(s, "hash=1")) hash_mode = 1;
+        while (*s && *s != ' ') s++;
+    }
+    return 0;
+}
+
+void m_platform_main(const unsigned char *dtb, uint64_t entry_ticks) {
+    static char line[1024];
+    const char *prompt;
+    t_entry = entry_ticks;
+    freq = read_cntfrq_el0();
+    if (fdt_scan(dtb) != 0 || !mem_size) {
+        halt("ggufc: no usable device tree\n");
+        return;
+    }
+    prompt = parse_bootargs();
+    if ((const char *)dtb < __image_end && (const char *)dtb >= __image_start) {
+        halt("ggufc: device tree inside the image\n");
+        return;
+    }
+    if ((uint64_t)(uintptr_t)__image_start < mem_base || (uint64_t)(uintptr_t)__image_end > mem_base + mem_size)
+        {
+        halt("ggufc: image does not fit in RAM\n");
+        return;
+    }
+    if (mmu_on() != 0) {
+        halt("ggufc: RAM layout not supported\n");
+        return;
+    }
+    t_mmu = ticks();
+    stack_paint();
+#ifdef M_WEIGHTS_EXTERNAL
+    if (weights_from_initrd() != 0) {
+        halt("");
+        return;
+    }
+#endif
+    t_weights = ticks();
+#if M_CORES > 1
+    if (start_cores() != 0) {
+        halt("");
+        return;
+    }
+#endif
+    puts_("ggufc image: ");
+    put_u64(M_RAM_BYTES);
+    puts_(" bytes model RAM, MMU on after ");
+    put_milli(us(t_entry, t_mmu));
+    puts_(" ms, ");
+    put_u64(M_CORES);
+#if M_CORES > 1
+    puts_(" cores up after ");
+    put_milli(us(t_entry, t_cores));
+    puts_(" ms\n");
+#else
+    puts_(" core\n");
+#endif
+    if (prompt) {
+        answer(prompt);
+        if (shutdown_after) {
+            psci_system_off();
+            puts_("ggufc: PSCI SYSTEM_OFF returned\n");
+        }
+    }
+    for (;;) { /* questions from the console */
+        int n = 0, c;
+        puts_("> ");
+        while ((c = getc_()) != '\r' && c != '\n') {
+            if ((c == 0x7f || c == 8) && n > 0) {
+                n--;
+                puts_("\b \b");
+            } else if (c >= 0x20 && n + 1 < (int)sizeof line) {
+                line[n++] = (char)c;
+                putc_((char)c);
+            }
+        }
+        line[n] = 0;
+        puts_("\n");
+        if (n) answer(line);
+    }
+}

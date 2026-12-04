@@ -1,0 +1,218 @@
+//! Architecture templates: GGUF metadata and tensor names to Model IR.
+//!
+//! One template, `llama_decoder`, covers `llama` (SmolLM2, Llama) and `qwen2`
+//! (Qwen2.5: biases on q, k, v and NEOX RoPE). Llama 3's `rope_freqs.weight` divides
+//! the RoPE angle of each pair. The template declares the exact tensor
+//! set it expects; a missing or extra tensor is an error.
+
+use ggufc_gguf::{GgmlType, Gguf};
+use ggufc_ir::{HParams, Model, Op, RopeKind, Value, ValueId, WRef, Weight};
+
+pub const ARCHS: [&str; 2] = ["llama", "qwen2"];
+
+struct Arch {
+    rope: RopeKind,
+    qkv_bias: bool,
+}
+
+fn arch_info(name: &str) -> Result<Arch, String> {
+    match name {
+        "llama" => Ok(Arch { rope: RopeKind::Norm, qkv_bias: false }),
+        "qwen2" => Ok(Arch { rope: RopeKind::Neox, qkv_bias: true }),
+        other => Err(format!("unsupported architecture '{other}' (supported: {})", ARCHS.join(", "))),
+    }
+}
+
+const PER_LAYER: [&str; 9] = ["attn_norm", "attn_q", "attn_k", "attn_v", "attn_output", "ffn_norm", "ffn_gate", "ffn_up", "ffn_down"];
+const BIASES: [&str; 3] = ["attn_q", "attn_k", "attn_v"];
+
+/// Reads hyperparameters and tensors and builds the Model IR for context `ctx`.
+pub fn build(g: &Gguf, ctx: u32) -> Result<Model, String> {
+    let name = g.architecture().map_err(|e| e.to_string())?.to_owned();
+    let arch = arch_info(&name)?;
+    let key = |k: &str| format!("{name}.{k}");
+    let u = |k: &str| g.get_u32(&key(k)).map_err(|e| e.to_string());
+    let opt_u = |k: &str| -> Result<Option<u32>, String> { if g.get(&key(k)).is_some() { u(k).map(Some) } else { Ok(None) } };
+    let f = |k: &str| g.get_f32(&key(k)).map_err(|e| e.to_string());
+
+    let n_layer = u("block_count")?;
+    let dim = u("embedding_length")?;
+    let n_head = u("attention.head_count")?;
+    if n_head == 0 || dim % n_head != 0 {
+        return Err(format!("embedding_length {dim} is not a multiple of head_count {n_head}"));
+    }
+    // llama.cpp defaults: key_length = embedding_length / head_count, rope dims = key_length
+    let head_dim = opt_u("attention.key_length")?.unwrap_or(dim / n_head);
+    if let Some(vl) = opt_u("attention.value_length")?
+        && vl != head_dim
+    {
+        return Err(format!("value_length {vl} != key_length {head_dim} is not supported"));
+    }
+    let tok_embd = g.tensor_info("token_embd.weight").ok_or("tensor 'token_embd.weight' is missing")?;
+    let vocab = match opt_u("vocab_size")? {
+        Some(v) => v,
+        None => *tok_embd.dims.get(1).ok_or("token_embd.weight is not 2D")? as u32,
+    };
+    if let Some(&rows) = tok_embd.dims.get(1)
+        && rows as u32 != vocab
+    {
+        return Err(format!("vocab_size {vocab} but token_embd.weight has {rows} rows"));
+    }
+    if g.get(&key("rope.scaling.type")).is_some_and(|v| v.as_str() != Some("none")) {
+        return Err("RoPE scaling is not supported".into());
+    }
+    let hp = HParams {
+        arch: name.clone(),
+        n_layer,
+        dim,
+        ff: u("feed_forward_length")?,
+        n_head,
+        n_kv_head: opt_u("attention.head_count_kv")?.unwrap_or(n_head),
+        head_dim,
+        vocab,
+        rope_dim: opt_u("rope.dimension_count")?.unwrap_or(head_dim),
+        rope_base: if g.get(&key("rope.freq_base")).is_some() { f("rope.freq_base")? } else { 10000.0 },
+        rope_kind: arch.rope,
+        rope_freqs: match g.tensor_info("rope_freqs.weight") {
+            None => None,
+            Some(_) => {
+                let t = g.tensor("rope_freqs.weight").map_err(|e| e.to_string())?;
+                if t.info.dims.len() != 1 {
+                    return Err(format!("rope_freqs.weight must be 1D, is {:?}", t.info.dims));
+                }
+                let v: Vec<f32> = t.f32_values().map_err(|e| e.to_string())?.collect();
+                if v.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+                    return Err("rope_freqs.weight has a value that is not finite and positive".into());
+                }
+                Some(v)
+            }
+        },
+        norm_eps: f("attention.layer_norm_rms_epsilon")?,
+        train_ctx: u("context_length")?,
+        ctx,
+    };
+
+    // exact tensor set
+    let tied = g.tensor_info("output.weight").is_none();
+    let mut expected: Vec<(String, Option<u32>, String)> = vec![
+        ("token_embd".into(), None, "token_embd.weight".into()),
+        ("output_norm".into(), None, "output_norm.weight".into()),
+        ("output".into(), None, if tied { "token_embd.weight".into() } else { "output.weight".into() }),
+    ];
+    for l in 0..n_layer {
+        for k in PER_LAYER {
+            expected.push((k.into(), Some(l), format!("blk.{l}.{k}.weight")));
+        }
+        if arch.qkv_bias {
+            for k in BIASES {
+                expected.push((format!("{k}_bias"), Some(l), format!("blk.{l}.{k}.bias")));
+            }
+        }
+    }
+    let mut missing = vec![];
+    let mut weights = vec![];
+    for (k, layer, src) in &expected {
+        match g.tensor_info(src) {
+            None => missing.push(src.clone()),
+            Some(t) => {
+                if !t.ty.supported() {
+                    return Err(format!("tensor '{src}' has type {}, not supported (supported: F32, F16, Q8_0, Q4_0, Q5_0, Q4_K, Q5_K, Q6_K)", t.ty));
+                }
+                weights.push(Weight { key: k.clone(), layer: *layer, src: src.clone(), ty: t.ty, dims: t.dims.clone() });
+            }
+        }
+    }
+    // rope_freqs.weight (Llama 3) is read into the hyperparameters, not used as a weight
+    let extra: Vec<&str> =
+        g.tensors().iter().map(|t| t.name.as_str()).filter(|n| *n != "rope_freqs.weight" && !expected.iter().any(|e| e.2 == *n)).collect();
+    if !missing.is_empty() || !extra.is_empty() {
+        return Err(format!(
+            "tensor set does not match the {name} template: missing {:?}, unexpected {:?}",
+            &missing[..missing.len().min(5)],
+            &extra[..extra.len().min(5)]
+        ));
+    }
+    for w in &weights {
+        if (w.key.ends_with("norm") || w.key.ends_with("_bias")) && w.ty != GgmlType::F32 {
+            return Err(format!("tensor '{}' must be F32, is {}", w.src, w.ty));
+        }
+    }
+
+    let names = ["x", "attn_in", "q", "k", "v", "attn_out", "attn_proj", "ffn_in", "gate", "up", "ffn_out", "head_in", "logits"];
+    let values = names.iter().map(|n| Value { name: (*n).into(), width: 0 }).collect();
+    let id = |n: &str| ValueId(names.iter().position(|x| *x == n).expect("value name") as u32);
+    let gl = |k: &str| WRef::Global(k.into());
+    let ly = |k: &str| WRef::Layer(k.into());
+    let bias = |k: &str| arch.qkv_bias.then(|| ly(&format!("{k}_bias")));
+    Ok(Model {
+        hp,
+        weights,
+        values,
+        residual: id("x"),
+        prologue: vec![Op::Embed { out: id("x"), table: gl("token_embd") }],
+        layer: vec![
+            Op::RmsNorm { out: id("attn_in"), x: id("x"), w: ly("attn_norm") },
+            Op::Linear { out: id("q"), x: id("attn_in"), w: ly("attn_q"), bias: bias("attn_q") },
+            Op::Linear { out: id("k"), x: id("attn_in"), w: ly("attn_k"), bias: bias("attn_k") },
+            Op::Linear { out: id("v"), x: id("attn_in"), w: ly("attn_v"), bias: bias("attn_v") },
+            Op::Rope { x: id("q"), heads: n_head },
+            Op::Rope { x: id("k"), heads: opt_u("attention.head_count_kv")?.unwrap_or(n_head) },
+            Op::KvStore { k: id("k"), v: id("v") },
+            Op::Attention { out: id("attn_out"), q: id("q") },
+            Op::Linear { out: id("attn_proj"), x: id("attn_out"), w: ly("attn_output"), bias: None },
+            Op::Add { acc: id("x"), x: id("attn_proj") },
+            Op::RmsNorm { out: id("ffn_in"), x: id("x"), w: ly("ffn_norm") },
+            Op::Linear { out: id("gate"), x: id("ffn_in"), w: ly("ffn_gate"), bias: None },
+            Op::Linear { out: id("up"), x: id("ffn_in"), w: ly("ffn_up"), bias: None },
+            Op::SwiGlu { gate: id("gate"), up: id("up") },
+            Op::Linear { out: id("ffn_out"), x: id("gate"), w: ly("ffn_down"), bias: None },
+            Op::Add { acc: id("x"), x: id("ffn_out") },
+        ],
+        head: vec![
+            Op::RmsNorm { out: id("head_in"), x: id("x"), w: gl("output_norm") },
+            Op::Linear { out: id("logits"), x: id("head_in"), w: gl("output"), bias: None },
+        ],
+        logits: id("logits"),
+        consts: None,
+        kv: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn real(name: &str) -> Option<Gguf> {
+        let p = format!("{}/Dev/ggufc-ref/models/{name}", std::env::var("HOME").unwrap_or_default());
+        std::path::Path::new(&p).exists().then(|| Gguf::open(&p).unwrap())
+    }
+
+    #[test]
+    fn smollm2_builds_and_passes_run() {
+        let Some(g) = real("smollm2-135m-instruct-q8_0.gguf") else { return eprintln!("skipped: model not found") };
+        let m = ggufc_ir::passes::run_all(build(&g, 2048).unwrap()).unwrap();
+        assert_eq!(m.hp.rope_kind, RopeKind::Norm);
+        assert_eq!((m.hp.n_layer, m.hp.dim, m.hp.head_dim, m.hp.vocab), (30, 576, 64, 49152));
+        // tied head: output merged into token_embd
+        assert!(m.weights.iter().all(|w| w.key != "output"));
+        assert_eq!(m.weights.len(), 2 + 30 * 9);
+        assert_eq!(m.kv.as_ref().unwrap().bytes, 2 * 30 * 2048 * 192 * 4);
+        assert!(build(&g, 9000).is_ok());
+        assert!(ggufc_ir::passes::run_all(build(&g, 9000).unwrap()).unwrap_err().contains("training context"));
+    }
+
+    #[test]
+    fn llama32_reads_rope_freqs() {
+        let Some(g) = real("llama-3.2-1b-instruct-q8_0.gguf") else { return eprintln!("skipped: model not found") };
+        let m = ggufc_ir::passes::run_all(build(&g, 512).unwrap()).unwrap();
+        let f = m.hp.rope_freqs.as_ref().unwrap();
+        assert_eq!(f.len(), 32);
+        assert_eq!((f[0], f[31]), (1.0, 32.0)); // high frequencies kept, low ones scaled by factor 32
+        assert_eq!((m.hp.n_layer, m.hp.dim, m.hp.n_kv_head, m.hp.vocab), (16, 2048, 8, 128256));
+    }
+
+    #[test]
+    fn unknown_architecture_is_an_error() {
+        assert!(arch_info("mamba").err().unwrap().contains("unsupported architecture 'mamba'"));
+    }
+}
