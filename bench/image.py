@@ -50,11 +50,11 @@ if all(LINUX):
 
 
 def run(cmd, marker):
-    """(ms to the first answer byte, total ms, stdout, stderr)"""
+    """(ms to the first answer byte, ms to the marker line, total ms, stdout, stderr)"""
     t0 = time.perf_counter()
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out = b""
-    first = None
+    first = mark = None
     while True:
         b = os.read(p.stdout.fileno(), 4096)
         if not b:
@@ -64,13 +64,15 @@ def run(cmd, marker):
             start = 0
             if marker:
                 m = seen.find(marker)
+                if m >= 0 and mark is None and b"\n" in seen[m:]:
+                    mark = (time.perf_counter() - t0) * 1e3
                 start = seen.find(b"\n", m) + 1 if m >= 0 and b"\n" in seen[m:] else None
             if start is not None and seen[start:].strip():
                 first = (time.perf_counter() - t0) * 1e3
         out += b
     err = p.stderr.read()
     p.wait()
-    return first, (time.perf_counter() - t0) * 1e3, out.decode(errors="replace"), err.decode(errors="replace")
+    return first, mark, (time.perf_counter() - t0) * 1e3, out.decode(errors="replace"), err.decode(errors="replace")
 
 
 def stats(text):
@@ -81,15 +83,17 @@ def stats(text):
 rows = {k: [] for k in CONFIGS}
 for r in range(RUNS + 1):
     for name, (cmd, marker) in CONFIGS.items():
-        first, total, out, err = run(cmd, marker)
+        first, mark, total, out, err = run(cmd, marker)
         if r == 0:
             continue  # warm-up
         j = {} if name == "linux-llama.cpp" else stats(out if marker else err)
-        rows[name].append({"wall_first_byte_ms": first, "wall_total_ms": total, "engine": j, "answer_head": out[:160]})
+        rows[name].append({"wall_first_byte_ms": first, "wall_marker_ms": mark, "wall_total_ms": total, "engine": j, "answer_head": out[:160]})
 
 med = {}
 for name, rs in rows.items():
     m = {"wall_first_byte_ms": statistics.median(x["wall_first_byte_ms"] for x in rs)}
+    if rs[0]["wall_marker_ms"] is not None:
+        m["wall_marker_ms"] = statistics.median(x["wall_marker_ms"] for x in rs)
     if "decode_tok_s" in rs[0]["engine"]:
         m["decode_tok_s"] = statistics.median(x["engine"]["decode_tok_s"] for x in rs)
     e = rs[0]["engine"]
@@ -109,6 +113,7 @@ res = {
     "git": sh(f"git -C {Path(__file__).resolve().parent.parent} rev-parse HEAD"),
     "method": {
         "wall_first_byte_ms": "spawn of the process (macOS process or QEMU) to the first byte of the answer on stdout; for QEMU this includes VM setup, loading the image (and initrd), boot, MMU, prefill. Page cache warm.",
+        "wall_marker_ms": "spawn to the engine's marker line: the image's banner (after MMU and cores), or init's exec line (Linux booted, before llama.cpp starts).",
         "first_token_ms_since_entry": "image: generic timer at the boot stub's first instruction to the first sampled token.",
         "linux-llama.cpp": "QEMU boots LINUX_KERNEL with an uncompressed initramfs holding a static llama.cpp (llama-completion, built for aarch64-linux-musl, -mcpu=cortex-a76, stripped), the same GGUF and the question already in the model's chat format (same token count); stderr (logs) dropped; -t/-tb = cores, -c 2048, greedy, --no-warmup. No engine timers.",
         "decode_tok_s": "engine's own timer, (n_gen - 1) / time after the first token; the image uses the generic timer, the hosted build CLOCK_MONOTONIC.",
