@@ -39,11 +39,16 @@ SECTIONS
     .noinit (NOLOAD) : ALIGN(64) {
         *(.noinit .noinit.*)
     }
-    /* stacks of the worker cores of a multicore model (M_CORES - 1), not zeroed */
+    /* stacks of the worker cores of a multicore model (M_CORES - 1), and of the moved
+     * main core, not zeroed */
     .stacks (NOLOAD) : ALIGN(16) {
         __wstack_bottom = .;
         . += M_STACK_BYTES * (M_CORES - 1);
         __wstack_top = .;
+        /* the main core's stack when the image moves off the boot CPU (M_CPU_LIST):
+         * core index 0, so top - (0 - 1) * M_STACK_BYTES, above __wstack_top */
+        . += M_STACK_BYTES * M_MAIN_STACK;
+        __mstack_top = .;
     }
     . = ALIGN(0x200000);
     __image_end = .;

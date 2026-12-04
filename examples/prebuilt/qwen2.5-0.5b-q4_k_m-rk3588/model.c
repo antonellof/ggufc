@@ -5,6 +5,7 @@
 
 #include "kernels_generic.c"
 #include "kernels_neon.c"
+#include "kernels_sync.c"
 
 /* weights.bin: linked in (weights.S), or M_WEIGHTS_EXTERNAL: placed by the platform
  * (a loaded initrd), which sets m_weights_base after checking size and CRC-32 */
@@ -46,7 +47,7 @@ static const unsigned long W_ATTN_V_B[M_N_LAYER] = {0UL, 0UL, 0UL, 177932544UL, 
 /* the RAM the converter printed is sizeof(m_ctx): fails to compile otherwise (the
  * LOGITS_DUMP test build adds a logits buffer) */
 #ifndef LOGITS_DUMP
-typedef char m_ram_is_exact[sizeof(m_ctx) == 51866628UL ? 1 : -1];
+typedef char m_ram_is_exact[sizeof(m_ctx) == 51866680UL ? 1 : -1];
 #endif
 
 /* Tokenizer tables in weights.bin and constants */
@@ -73,45 +74,90 @@ static const char *const m_chat_piece[5] = {
 #include "tokenizer.c"
 
 /* Evaluate nb <= M_UBATCH tokens at positions c->pos .. c->pos + nb - 1. */
-static void eval_chunk(m_ctx *c, const int32_t *tok, int nb) {
-    const int p0 = c->pos;
-    for (int b = 0; b < nb; b++) k_embed_q8_0(c->a_f32 + 311296 + b * 896, WQ(W_TOKEN_EMBD_Q), WD(W_TOKEN_EMBD_D), tok[b], 896);
-    for (int l = 0; l < M_N_LAYER; l++) {
-        for (int b = 0; b < nb; b++) k_rmsnorm_generic(c->a_f32 + 0 + b * 896, c->a_f32 + 311296 + b * 896, WF(W_ATTN_NORM_F[l]), 896, 1e-6f);
-        for (int b = 0; b < nb; b++) k_quantize_q8_0_neon(c->a_i8 + 0 + b * 896, c->a_u16 + 0 + b * 28, c->a_f32 + 0 + b * 896, 896);
-        k_matmul_q5_0_neon(c->a_f32 + 0, WB(W_ATTN_Q_B[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 896, 896, 896);
-        for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 0 + b * 896, WF(W_ATTN_Q_BIAS_F[l]), 896);
-        k_matmul_q5_0_neon(c->a_f32 + 28672, WB(W_ATTN_K_B[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 128, 896, 128);
-        for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 28672 + b * 128, WF(W_ATTN_K_BIAS_F[l]), 128);
-        if ((0xf24927ULL >> l) & 1) k_matmul_q8_0_auto(c->a_f32 + 32768, WQ(W_ATTN_V_Q[l]), WD(W_ATTN_V_D[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 128, 896, 128);
-        if ((0xdb6d8ULL >> l) & 1) k_matmul_q5_0_neon(c->a_f32 + 32768, WB(W_ATTN_V_B[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 128, 896, 128);
-        for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 32768 + b * 128, WF(W_ATTN_V_BIAS_F[l]), 128);
-        for (int b = 0; b < nb; b++) k_rope_neox_generic(c->a_f32 + 0 + b * 896, WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF, WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF, 14, 64);
-        for (int b = 0; b < nb; b++) k_rope_neox_generic(c->a_f32 + 28672 + b * 128, WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF, WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF, 2, 64);
-        for (int b = 0; b < nb; b++) k_copy_f32(c->k_cache[l][p0 + b], c->a_f32 + 28672 + b * 128, 128);
-        for (int b = 0; b < nb; b++) k_copy_f32(c->v_cache[l][p0 + b], c->a_f32 + 32768 + b * 128, 128);
-        for (int b = 0; b < nb; b++) k_attn64_neon(c->a_f32 + 28672 + b * 896, c->a_f32 + 0 + b * 896, &c->k_cache[l][0][0], &c->v_cache[l][0][0], c->a_f32 + 57344, p0 + b + 1, 14, 2, 128, 0.125f);
-        for (int b = 0; b < nb; b++) k_quantize_q8_0_neon(c->a_i8 + 0 + b * 896, c->a_u16 + 0 + b * 28, c->a_f32 + 28672 + b * 896, 896);
-        k_matmul_q5_0_neon(c->a_f32 + 0, WB(W_ATTN_OUTPUT_B[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 896, 896, 896);
-        for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 311296 + b * 896, c->a_f32 + 0 + b * 896, 896);
-        for (int b = 0; b < nb; b++) k_rmsnorm_generic(c->a_f32 + 0 + b * 896, c->a_f32 + 311296 + b * 896, WF(W_FFN_NORM_F[l]), 896, 1e-6f);
-        for (int b = 0; b < nb; b++) k_quantize_q8_0_neon(c->a_i8 + 0 + b * 896, c->a_u16 + 0 + b * 28, c->a_f32 + 0 + b * 896, 896);
-        k_matmul_q5_0_neon(c->a_f32 + 0, WB(W_FFN_GATE_B[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 4864, 896, 4864);
-        k_matmul_q5_0_neon(c->a_f32 + 155648, WB(W_FFN_UP_B[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 4864, 896, 4864);
-        for (int b = 0; b < nb; b++) k_swiglu_neon(c->a_f32 + 0 + b * 4864, c->a_f32 + 155648 + b * 4864, 4864);
-        for (int b = 0; b < nb; b++) k_quantize_q8_K_generic(c->a_i8 + 0 + b * 4864, c->a_f32 + 155648 + b * 19, c->a_u16 + 0 + b * 304, c->a_f32 + 0 + b * 4864, 4864);
-        if ((0xf24927ULL >> l) & 1) k_matmul_q6_K_neon(c->a_f32 + 0, WB(W_FFN_DOWN_B[l]), c->a_i8 + 0, c->a_f32 + 155648, nb, 896, 4864, 896);
-        if ((0xdb6d8ULL >> l) & 1) k_matmul_q4_K_neon(c->a_f32 + 0, WB(W_FFN_DOWN_B[l]), c->a_i8 + 0, c->a_f32 + 155648, c->a_u16 + 0, nb, 896, 4864, 896);
-        for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 311296 + b * 896, c->a_f32 + 0 + b * 896, 896);
+
+/* Rows of each split matmul per core: core i computes m_cuts[t][i] .. m_cuts[t][i + 1]
+ * (multiples of 4: bit identical to one core) */
+static const int m_cuts[4][M_CORES + 1] = {
+    {0, 224, 448, 672, 896},
+    {0, 32, 64, 96, 128},
+    {0, 1216, 2432, 3648, 4864},
+    {0, 37984, 75968, 113952, 151936},
+};
+
+/* Evaluate nb <= M_UBATCH tokens at positions p0 .. p0 + nb - 1, run by every core;
+ * core 0 runs the serial kernels and advances c->pos. */
+static void eval_chunk(m_ctx *c, const int32_t *tok, int nb, int p0, int core) {
+    if (core == 0) {
+        for (int b = 0; b < nb; b++) k_embed_q8_0(c->a_f32 + 311296 + b * 896, WQ(W_TOKEN_EMBD_Q), WD(W_TOKEN_EMBD_D), tok[b], 896);
     }
-    c->pos = p0 + nb;
+    for (int l = 0; l < M_N_LAYER; l++) {
+        if (core == 0) {
+            for (int b = 0; b < nb; b++) k_rmsnorm_generic(c->a_f32 + 0 + b * 896, c->a_f32 + 311296 + b * 896, WF(W_ATTN_NORM_F[l]), 896, 1e-6f);
+            for (int b = 0; b < nb; b++) k_quantize_q8_0_neon(c->a_i8 + 0 + b * 896, c->a_u16 + 0 + b * 28, c->a_f32 + 0 + b * 896, 896);
+        }
+        k_barrier(&c->sync);
+        { const int r0 = m_cuts[0][core], r1 = m_cuts[0][core + 1]; k_matmul_q5_0_neon(c->a_f32 + 0 + r0, WB(W_ATTN_Q_B[l]) + (long)r0 * 616, c->a_i8 + 0, c->a_u16 + 0, nb, r1 - r0, 896, 896); }
+        k_barrier(&c->sync);
+        if (core == 0) {
+            for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 0 + b * 896, WF(W_ATTN_Q_BIAS_F[l]), 896);
+        }
+        k_barrier(&c->sync);
+        { const int r0 = m_cuts[1][core], r1 = m_cuts[1][core + 1]; k_matmul_q5_0_neon(c->a_f32 + 28672 + r0, WB(W_ATTN_K_B[l]) + (long)r0 * 616, c->a_i8 + 0, c->a_u16 + 0, nb, r1 - r0, 896, 128); }
+        k_barrier(&c->sync);
+        if (core == 0) {
+            for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 28672 + b * 128, WF(W_ATTN_K_BIAS_F[l]), 128);
+        }
+        k_barrier(&c->sync);
+        if ((0xf24927ULL >> l) & 1) { const int r0 = m_cuts[1][core], r1 = m_cuts[1][core + 1]; k_matmul_q8_0_auto(c->a_f32 + 32768 + r0, WQ(W_ATTN_V_Q[l]) + (long)r0 * 896, WD(W_ATTN_V_D[l]) + (long)r0 * 28, c->a_i8 + 0, c->a_u16 + 0, nb, r1 - r0, 896, 128); }
+        k_barrier(&c->sync);
+        if ((0xdb6d8ULL >> l) & 1) { const int r0 = m_cuts[1][core], r1 = m_cuts[1][core + 1]; k_matmul_q5_0_neon(c->a_f32 + 32768 + r0, WB(W_ATTN_V_B[l]) + (long)r0 * 616, c->a_i8 + 0, c->a_u16 + 0, nb, r1 - r0, 896, 128); }
+        k_barrier(&c->sync);
+        if (core == 0) {
+            for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 32768 + b * 128, WF(W_ATTN_V_BIAS_F[l]), 128);
+            for (int b = 0; b < nb; b++) k_rope_neox_generic(c->a_f32 + 0 + b * 896, WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF, WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF, 14, 64);
+            for (int b = 0; b < nb; b++) k_rope_neox_generic(c->a_f32 + 28672 + b * 128, WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF, WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF, 2, 64);
+            for (int b = 0; b < nb; b++) k_copy_f32(c->k_cache[l][p0 + b], c->a_f32 + 28672 + b * 128, 128);
+            for (int b = 0; b < nb; b++) k_copy_f32(c->v_cache[l][p0 + b], c->a_f32 + 32768 + b * 128, 128);
+            for (int b = 0; b < nb; b++) k_attn64_neon(c->a_f32 + 28672 + b * 896, c->a_f32 + 0 + b * 896, &c->k_cache[l][0][0], &c->v_cache[l][0][0], c->a_f32 + 57344, p0 + b + 1, 14, 2, 128, 0.125f);
+            for (int b = 0; b < nb; b++) k_quantize_q8_0_neon(c->a_i8 + 0 + b * 896, c->a_u16 + 0 + b * 28, c->a_f32 + 28672 + b * 896, 896);
+        }
+        k_barrier(&c->sync);
+        { const int r0 = m_cuts[0][core], r1 = m_cuts[0][core + 1]; k_matmul_q5_0_neon(c->a_f32 + 0 + r0, WB(W_ATTN_OUTPUT_B[l]) + (long)r0 * 616, c->a_i8 + 0, c->a_u16 + 0, nb, r1 - r0, 896, 896); }
+        k_barrier(&c->sync);
+        if (core == 0) {
+            for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 311296 + b * 896, c->a_f32 + 0 + b * 896, 896);
+            for (int b = 0; b < nb; b++) k_rmsnorm_generic(c->a_f32 + 0 + b * 896, c->a_f32 + 311296 + b * 896, WF(W_FFN_NORM_F[l]), 896, 1e-6f);
+            for (int b = 0; b < nb; b++) k_quantize_q8_0_neon(c->a_i8 + 0 + b * 896, c->a_u16 + 0 + b * 28, c->a_f32 + 0 + b * 896, 896);
+        }
+        k_barrier(&c->sync);
+        { const int r0 = m_cuts[2][core], r1 = m_cuts[2][core + 1]; k_matmul_q5_0_neon(c->a_f32 + 0 + r0, WB(W_FFN_GATE_B[l]) + (long)r0 * 616, c->a_i8 + 0, c->a_u16 + 0, nb, r1 - r0, 896, 4864); }
+        { const int r0 = m_cuts[2][core], r1 = m_cuts[2][core + 1]; k_matmul_q5_0_neon(c->a_f32 + 155648 + r0, WB(W_FFN_UP_B[l]) + (long)r0 * 616, c->a_i8 + 0, c->a_u16 + 0, nb, r1 - r0, 896, 4864); }
+        k_barrier(&c->sync);
+        if (core == 0) {
+            for (int b = 0; b < nb; b++) k_swiglu_neon(c->a_f32 + 0 + b * 4864, c->a_f32 + 155648 + b * 4864, 4864);
+            for (int b = 0; b < nb; b++) k_quantize_q8_K_generic(c->a_i8 + 0 + b * 4864, c->a_f32 + 155648 + b * 19, c->a_u16 + 0 + b * 304, c->a_f32 + 0 + b * 4864, 4864);
+        }
+        k_barrier(&c->sync);
+        if ((0xf24927ULL >> l) & 1) { const int r0 = m_cuts[0][core], r1 = m_cuts[0][core + 1]; k_matmul_q6_K_neon(c->a_f32 + 0 + r0, WB(W_FFN_DOWN_B[l]) + (long)r0 * 3990, c->a_i8 + 0, c->a_f32 + 155648, nb, r1 - r0, 4864, 896); }
+        k_barrier(&c->sync);
+        if ((0xdb6d8ULL >> l) & 1) { const int r0 = m_cuts[0][core], r1 = m_cuts[0][core + 1]; k_matmul_q4_K_neon(c->a_f32 + 0 + r0, WB(W_FFN_DOWN_B[l]) + (long)r0 * 2736, c->a_i8 + 0, c->a_f32 + 155648, c->a_u16 + 0, nb, r1 - r0, 4864, 896); }
+        k_barrier(&c->sync);
+        if (core == 0) {
+            for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 311296 + b * 896, c->a_f32 + 0 + b * 896, 896);
+        }
+    }
+    if (core == 0) c->pos = p0 + nb;
 }
 
-/* Output head for row r of the last chunk: final norm and logits. */
-static void head_row(m_ctx *c, int r, float *logits) {
-    k_rmsnorm_generic(c->a_f32 + 0, c->a_f32 + 311296 + r * 896, WF(W_OUTPUT_NORM_F), 896, 1e-6f);
-    k_quantize_q8_0_neon(c->a_i8 + 0, c->a_u16 + 0, c->a_f32 + 0, 896);
-    k_matmul_q8_0_auto(logits, WQ(W_TOKEN_EMBD_Q), WD(W_TOKEN_EMBD_D), c->a_i8 + 0, c->a_u16 + 0, 1, 151936, 896, 151936);
+/* Output head for row r of the last chunk: final norm and logits; every core. */
+static void head_row(m_ctx *c, int r, float *logits, int core) {
+    if (core == 0) {
+        k_rmsnorm_generic(c->a_f32 + 0, c->a_f32 + 311296 + r * 896, WF(W_OUTPUT_NORM_F), 896, 1e-6f);
+        k_quantize_q8_0_neon(c->a_i8 + 0, c->a_u16 + 0, c->a_f32 + 0, 896);
+    }
+    k_barrier(&c->sync);
+    { const int r0 = m_cuts[3][core], r1 = m_cuts[3][core + 1]; k_matmul_q8_0_auto(logits + r0, WQ(W_TOKEN_EMBD_Q) + (long)r0 * 896, WD(W_TOKEN_EMBD_D) + (long)r0 * 28, c->a_i8 + 0, c->a_u16 + 0, 1, r1 - r0, 896, 151936); }
+    k_barrier(&c->sync);
 }
 
 /* Fixed part of every generated model.c: the public API around the generated

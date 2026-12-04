@@ -10,9 +10,9 @@ if test -z "${ggufc_args}"; then setenv ggufc_args "max_tokens=256"; fi
 setenv bootargs "${ggufc_args}"
 load ${devtype} ${devnum}:${distro_bootpart} 0x10000000 model.img
 if test -e ${devtype} ${devnum}:${distro_bootpart} weights.bin; then
-    load ${devtype} ${devnum}:${distro_bootpart} 0x2d000000 weights.bin
+    load ${devtype} ${devnum}:${distro_bootpart} 0x2d400000 weights.bin
     setenv initrd_high 0xffffffffffffffff
-    booti 0x10000000 0x2d000000:${filesize} ${fdtcontroladdr}
+    booti 0x10000000 0x2d400000:${filesize} ${fdtcontroladdr}
 else
     booti 0x10000000 - ${fdtcontroladdr}
 fi

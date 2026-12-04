@@ -13,6 +13,10 @@ STRICT = -std=c99 -Wall -Wextra -Wpedantic -Werror -Wvla
 SRC = model.c model.h kernels_generic.c rt.h tokenizer.c unicode_flags.h
 FREESTANDING ?= 0
 
+# weights.bin is linked into the programs (weights.S)
+WEXT = 
+WOBJ = $(B)/weights.o
+
 ifeq ($(FREESTANDING),1)
 B = build/fs
 # No libc or libm headers or functions (rt.c provides the few used); the link check
@@ -39,24 +43,24 @@ $(B)/rt.o: rt.c rt.h
 
 $(B)/model.o: $(SRC)
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -c model.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -c model.c -o $@
 
 $(B)/main.o: main.c model.h
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) -c main.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(WEXT) -c main.c -o $@
 
-$(B)/model: $(B)/model.o $(B)/main.o $(B)/weights.o $(RT)
+$(B)/model: $(B)/model.o $(B)/main.o $(WOBJ) $(RT)
 	$(CC) -o $@ $^ -lm
 
 $(B)/model_dump.o: $(SRC)
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -DLOGITS_DUMP -c model.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -DLOGITS_DUMP -c model.c -o $@
 
 $(B)/main_dump.o: main.c model.h
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) -DLOGITS_DUMP -c main.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(WEXT) -DLOGITS_DUMP -c main.c -o $@
 
-$(B)/model_dump: $(B)/model_dump.o $(B)/main_dump.o $(B)/weights.o $(RT)
+$(B)/model_dump: $(B)/model_dump.o $(B)/main_dump.o $(WOBJ) $(RT)
 	$(CC) -o $@ $^ -lm
 
 check-freestanding:

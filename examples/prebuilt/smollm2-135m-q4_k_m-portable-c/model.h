@@ -22,6 +22,8 @@
 #define M_WEIGHTS_BYTES 105820736UL
 #define M_WEIGHTS_CRC32 0xceba46e6u /* CRC-32 (zlib) of weights.bin */
 
+#define M_SOURCE "smollm2-135m-instruct-q4_k_m.gguf" /* the GGUF this model was compiled from */
+
 /* Tokenizer: end of sequence, end of an assistant turn (generation stops at either). */
 #define M_TOK_EOS 2
 #define M_TOK_EOT 2

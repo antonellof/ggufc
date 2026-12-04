@@ -41,6 +41,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 
 #include "model.h"
 
@@ -369,6 +372,283 @@ static int run_conversation(int n_gen, int hash) {
     }
     return 0;
 }
+
+/* ---- chat TUI: `model` with no arguments on a terminal ----
+ * One conversation in the KV cache, as -i, with a line editor (arrows, history, Ctrl-A/E/U/W,
+ * Ctrl-L), streamed answers, Esc or Ctrl-C to stop an answer, a status line per answer
+ * and /reset, /stats, /help, /quit. ANSI escapes and termios only. */
+static struct termios tui_saved;
+static int tui_raw;
+
+static void tui_raw_off(void) {
+    if (tui_raw) tcsetattr(0, TCSAFLUSH, &tui_saved);
+    tui_raw = 0;
+}
+
+static int tui_raw_on(void) {
+    struct termios t;
+    if (tcgetattr(0, &tui_saved) != 0) return -1;
+    t = tui_saved;
+    t.c_iflag &= ~(tcflag_t)(ICRNL | IXON | BRKINT | INPCK | ISTRIP);
+    t.c_lflag &= ~(tcflag_t)(ECHO | ICANON | ISIG | IEXTEN);
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+    if (tcsetattr(0, TCSAFLUSH, &t) != 0) return -1;
+    tui_raw = 1;
+    return 0;
+}
+
+static int tui_cols(void) {
+    struct winsize w;
+    return ioctl(1, TIOCGWINSZ, &w) == 0 && w.ws_col > 10 ? w.ws_col : 80;
+}
+
+/* keys read while an answer streams (to see Esc) wait here for the line editor */
+static unsigned char tui_ahead[4096];
+static unsigned tui_ah, tui_at;
+
+static int tui_key(void) {
+    unsigned char c;
+    if (tui_ah != tui_at) return tui_ahead[tui_ah++ % sizeof tui_ahead];
+    return read(0, &c, 1) == 1 ? c : -1;
+}
+
+/* columns a byte string takes (UTF-8 continuation bytes take none) */
+static int tui_width(const char *s, int n) {
+    int i, w = 0;
+    for (i = 0; i < n; i++) w += ((unsigned char)s[i] & 0xc0) != 0x80;
+    return w;
+}
+
+#define TUI_HIST 32
+static char tui_hist[TUI_HIST][1024];
+static int tui_n_hist;
+
+/* Shows the line scrolled so the cursor is visible: prompt, then the visible part. */
+static void tui_redraw(const char *prompt, int pw, const char *buf, int len, int cur) {
+    const int room = tui_cols() - pw - 1;
+    int start = 0;
+    while (tui_width(buf + start, cur - start) > room) {
+        start++;
+        while (start < cur && ((unsigned char)buf[start] & 0xc0) == 0x80) start++;
+    }
+    int end = start, w = 0;
+    while (end < len && w < room) {
+        end++;
+        while (end < len && ((unsigned char)buf[end] & 0xc0) == 0x80) end++;
+        w = tui_width(buf + start, end - start);
+    }
+    printf("\r\x1b[K%s%.*s", prompt, end - start, buf + start);
+    {
+        const int back = tui_width(buf + cur, end - cur);
+        if (back > 0) printf("\x1b[%dD", back);
+    }
+    fflush(stdout);
+}
+
+/* 1: a line in buf, 0: end of input (Ctrl-D on an empty line) */
+static int tui_read_line(char *buf, int cap) {
+    static const char prompt[] = "\x1b[1;36m>\x1b[0m ";
+    const int pw = 2;
+    int len = 0, cur = 0, h = tui_n_hist, c;
+    static char saved[1024];
+    buf[0] = 0;
+    tui_redraw(prompt, pw, buf, len, cur);
+    for (;;) {
+        c = tui_key();
+        if (c < 0) return 0;
+        if (c == '\r' || c == '\n') break;
+        if (c == 4 && len == 0) return 0; /* Ctrl-D */
+        if (c == 3) { /* Ctrl-C: clear the line */
+            len = cur = 0;
+        } else if (c == 127 || c == 8) {
+            if (cur > 0) {
+                int k = cur - 1;
+                while (k > 0 && ((unsigned char)buf[k] & 0xc0) == 0x80) k--;
+                memmove(buf + k, buf + cur, (size_t)(len - cur));
+                len -= cur - k;
+                cur = k;
+            }
+        } else if (c == 1) {
+            cur = 0;
+        } else if (c == 5) {
+            cur = len;
+        } else if (c == 21) { /* Ctrl-U: delete to the start */
+            memmove(buf, buf + cur, (size_t)(len - cur));
+            len -= cur;
+            cur = 0;
+        } else if (c == 23) { /* Ctrl-W: delete the word before the cursor */
+            int k = cur;
+            while (k > 0 && buf[k - 1] == ' ') k--;
+            while (k > 0 && buf[k - 1] != ' ') k--;
+            memmove(buf + k, buf + cur, (size_t)(len - cur));
+            len -= cur - k;
+            cur = k;
+        } else if (c == 12) { /* Ctrl-L */
+            printf("\x1b[H\x1b[2J");
+        } else if (c == 27) { /* escape sequences: arrows, home, end, delete */
+            int a = tui_key(), b = a == '[' || a == 'O' ? tui_key() : -1;
+            if (b == 'D' && cur > 0) {
+                cur--;
+                while (cur > 0 && ((unsigned char)buf[cur] & 0xc0) == 0x80) cur--;
+            } else if (b == 'C' && cur < len) {
+                cur++;
+                while (cur < len && ((unsigned char)buf[cur] & 0xc0) == 0x80) cur++;
+            } else if (b == 'H') {
+                cur = 0;
+            } else if (b == 'F') {
+                cur = len;
+            } else if (b == '3' && tui_key() == '~' && cur < len) {
+                int k = cur + 1;
+                while (k < len && ((unsigned char)buf[k] & 0xc0) == 0x80) k++;
+                memmove(buf + cur, buf + k, (size_t)(len - k));
+                len -= k - cur;
+            } else if ((b == 'A' && h > 0) || (b == 'B' && h < tui_n_hist)) {
+                buf[len] = 0;
+                if (h == tui_n_hist) memcpy(saved, buf, (size_t)len + 1);
+                h += b == 'A' ? -1 : 1;
+                {
+                    const char *src = h == tui_n_hist ? saved : tui_hist[h % TUI_HIST];
+                    len = (int)strlen(src);
+                    if (len > cap - 1) len = cap - 1;
+                    memcpy(buf, src, (size_t)len);
+                }
+                cur = len;
+            } else if (b >= '0' && b <= '9') {
+                while ((a = tui_key()) >= 0 && a != '~' && !(a >= 'A' && a <= 'Z')) {
+                }
+            }
+        } else if ((c >= 0x20 && c != 127) && len + 1 < cap) {
+            memmove(buf + cur + 1, buf + cur, (size_t)(len - cur));
+            buf[cur++] = (char)c;
+            len++;
+        }
+        buf[len] = 0;
+        tui_redraw(prompt, pw, buf, len, cur);
+    }
+    buf[len] = 0;
+    printf("\r\n");
+    if (len && (tui_n_hist == 0 || strcmp(tui_hist[(tui_n_hist - 1) % TUI_HIST], buf) != 0)) {
+        memcpy(tui_hist[tui_n_hist % TUI_HIST], buf, (size_t)len + 1);
+        tui_n_hist++;
+        if (tui_n_hist > TUI_HIST * 1000) tui_n_hist -= TUI_HIST * 500; /* keep the index small */
+    }
+    return 1;
+}
+
+/* a key waiting while an answer streams: Esc or Ctrl-C stops it */
+static int tui_stop_requested(void) {
+    struct pollfd p;
+    int stop = 0;
+    p.fd = 0;
+    p.events = POLLIN;
+    p.revents = 0;
+    while (poll(&p, 1, 0) > 0 && (p.revents & POLLIN)) {
+        unsigned char c;
+        if (read(0, &c, 1) != 1) break;
+        if (c == 27 || c == 3) stop = 1;
+        else if (tui_at - tui_ah < sizeof tui_ahead) tui_ahead[tui_at++ % sizeof tui_ahead] = c;
+    }
+    return stop;
+}
+
+static void tui_put_answer(const char *s, int n) {
+    int i;
+    for (i = 0; i < n; i++) { /* raw mode: the terminal does not add \r */
+        if (s[i] == '\n') putchar('\r');
+        putchar(s[i]);
+    }
+    fflush(stdout);
+}
+
+static int run_tui(void) {
+    static float logits[M_VOCAB];
+    static char line[1024];
+    static int32_t end_ids[16];
+    char piece[256];
+    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    int conv = 0, turns = 0;
+    const int n_end = m_chat_prefix(M_ROLE_END, end_ids, 16);
+    if (n_end < 0) {
+        fprintf(stderr, "cannot tokenize the end of turn piece\n");
+        return 1;
+    }
+    if (tui_raw_on() != 0) return run_conversation(256, 0);
+    atexit(tui_raw_off);
+    printf("\x1b[1m%s\x1b[0m\r\n\x1b[2m%.1f MB model RAM, context %d tokens, %d core%s, greedy. "
+           "/help for commands, Esc stops an answer, Ctrl-D quits.\x1b[0m\r\n\r\n",
+           M_SOURCE, (double)M_RAM_BYTES / 1e6, M_CTX, M_CORES, M_CORES == 1 ? "" : "s");
+    while (tui_read_line(line, (int)sizeof line)) {
+        uint32_t rng = 1;
+        int n = 0, i, n_out = 0, stopped = 0;
+        double t0, t1, t2;
+        if (!line[0]) continue;
+        if (!strcmp(line, "/quit") || !strcmp(line, "/exit")) break;
+        if (!strcmp(line, "/help")) {
+            printf("\x1b[2m/reset  new conversation\r\n/stats  context and memory\r\n/quit   leave (or Ctrl-D)\r\n"
+                   "keys: arrows, Up/Down history, Ctrl-A/E start/end, Ctrl-U/W delete, Ctrl-L clear, Esc stop answer\x1b[0m\r\n");
+            continue;
+        }
+        if (!strcmp(line, "/reset")) {
+            conv = turns = 0;
+            printf("\x1b[2m[new conversation]\x1b[0m\r\n");
+            continue;
+        }
+        if (!strcmp(line, "/stats")) {
+            printf("\x1b[2mcontext %d/%d tokens, %d turns, model RAM %lu bytes, weights %lu bytes\x1b[0m\r\n",
+                   conv ? (int)ctx.pos : 0, M_CTX, turns, M_RAM_BYTES, (unsigned long)M_WEIGHTS_BYTES);
+            continue;
+        }
+        if (conv) {
+#if M_CHAT_TRIM
+            static char tq[1024];
+            const char *q = trim(line, tq, (int)sizeof tq);
+#else
+            const char *q = line;
+#endif
+            if (add(M_ROLE_USER, 0, &n) || add(-1, q, &n) || add(M_ROLE_END, 0, &n) || add(M_ROLE_ASSISTANT, 0, &n) ||
+                ctx.pos + n + n_end + 16 > M_CTX) {
+                printf("\x1b[2m[context full: new conversation]\x1b[0m\r\n");
+                conv = turns = 0;
+                n = 0;
+            }
+        }
+        if (!conv) {
+            if (build_chat(0, line, &n) < 0) {
+                printf("\x1b[31mquestion too long\x1b[0m\r\n");
+                continue;
+            }
+            m_init(&ctx);
+        }
+        t0 = now_ms();
+        if (m_eval(&ctx, ids, n, logits) != 0) return 1;
+        t1 = now_ms();
+        for (i = 0; n + i < M_CTX; i++) {
+            int32_t tok = m_sample(logits, &greedy, &rng);
+            int k;
+            ids[n + i] = tok;
+            if (tok == M_TOK_EOS || tok == M_TOK_EOT) break;
+            n_out++;
+            k = m_detokenize(tok, piece, (int)sizeof piece);
+            if (k > 0) tui_put_answer(piece, k);
+            if (tui_stop_requested()) {
+                stopped = 1;
+                break;
+            }
+            if (ctx.pos + 1 + n_end > M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) break;
+        }
+        t2 = now_ms();
+        conv = ctx.pos + n_end <= M_CTX && m_eval(&ctx, end_ids, n_end, logits) == 0;
+        turns += conv;
+        printf("\r\n\x1b[2m%s%d tokens, %.1f tok/s, first token %.0f ms, context %d/%d\x1b[0m\r\n\r\n",
+               stopped ? "[stopped] " : "", n_out, n_out > 1 ? (n_out - 1) / ((t2 - t1) / 1e3) : 0.0, t1 - t0,
+               (int)ctx.pos, M_CTX);
+        fflush(stdout);
+    }
+    tui_raw_off();
+    printf("\r\n");
+    return 0;
+}
 #endif
 
 #ifdef LOGITS_DUMP
@@ -395,6 +675,7 @@ int main(int argc, char **argv) {
         return run_chat(argv[2], argc > 3 ? atoi(argv[3]) : 256, argv[1][1] == 'H');
     if (argc >= 2 && argv[1][0] == '-' && (argv[1][1] == 'i' || argv[1][1] == 'I') && !argv[1][2])
         return run_conversation(argc > 2 ? atoi(argv[2]) : 256, argv[1][1] == 'I');
+    if (argc == 1 && isatty(0) && isatty(1)) return run_tui();
 #endif
     if (argc < 4) {
         fprintf(stderr, "usage: %s -p|-H \"<question>\" [n_gen] | -t|-c <cases-file> | <ids-file> <n_prompt> <n_gen | out.logits>\n", argv[0]);

@@ -9,8 +9,11 @@
 #              ramdisk_addr_r. The device tree is U-Boot's own copy, near the top of the
 #              first bank.
 #   ram_bytes  the first DRAM bank below the 0xf0000000 peripheral hole
-# One core for now: the boot CPU is an A55 (cpu@0); which cores the static split should
-# use on this big.LITTLE SoC is decided with the first measurement on the board.
+#   cpus       the four Cortex-A76 (MPIDR 0x400..0x700, cpu@400..cpu@700 in the device
+#              tree); U-Boot runs on an A55 (cpu@0), so the image moves its main loop to
+#              cpu 0x400 and parks the A55. To keep the main loop on the boot A55 and
+#              compute on it plus three A76, use cpus = ["0x0", "0x400", "0x500",
+#              "0x600"]. Which is faster is measured on the board.
 name = "rk3588"
 isa = ["neon", "dotprod"]
 cc = "cc"
@@ -23,3 +26,4 @@ console = "ns16550@0xfeb50000"
 ram_base = 0x0
 load_addr = 0x1000_0000
 ram_bytes = 0xf000_0000
+cpus = ["0x400", "0x500", "0x600", "0x700"]

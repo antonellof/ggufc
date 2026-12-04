@@ -180,7 +180,7 @@ ggufc image out/smol4
 qemu-system-aarch64 -M virt -accel hvf -cpu host -smp 4 -m 1G -nographic -kernel out/smol4/build/image/model.img -append "prompt=Hi"
 ```
 
-Core 0 starts the other CPUs listed in the device tree with PSCI `CPU_ON`, or through the spin table when the device tree says so (the Raspberry Pi firmware has no PSCI). Each one turns on its MMU with core 0's page tables and waits for work. If there are fewer CPUs than the model was built for, the image halts with a message. `make -C out/smol image-initrd` builds a 47 KB image without the weights: the boot loader passes `weights.bin` as the initrd, and the image checks its size and CRC-32 before reading any weight.
+Core 0 starts the other CPUs listed in the device tree with PSCI `CPU_ON`, or through the spin table when the device tree says so (the Raspberry Pi firmware has no PSCI). Each one turns on its MMU with core 0's page tables and waits for work. If there are fewer CPUs than the model was built for, the image halts with a message. A profile can choose the CPUs that compute by MPIDR, main one first: `cpus = ["0x400", "0x500", "0x600", "0x700"]`, the four Cortex-A76 of an RK3588. When the boot CPU is not on the list (U-Boot runs on an A55 there), the image starts the first listed CPU as the main core and parks the boot CPU. In QEMU `virt` with 8 CPUs and `cpus` 4 to 7, the output is bit identical to the hosted build at 1 and 4 cores. `make -C out/smol image-initrd` builds a 47 KB image without the weights: the boot loader passes `weights.bin` as the initrd, and the image checks its size and CRC-32 before reading any weight.
 
 Measured on an Apple M5 Max with QEMU 11.1 + HVF, SmolLM2-135M Q8_0, ctx 2048, 128 tokens, median of 5 ([result file](bench/results/20261203T200631Z-image-img-qemu.json)):
 
@@ -273,7 +273,26 @@ ggufc convert model.gguf --target targets/host-neon.toml --ctx 2048 -o out/model
 ggufc build out/model                          # make -C out/model
 ggufc bench out/model --against model.gguf     # against llama.cpp, same prompt and threads
 out/model/build/model -p "Why is the sky blue?"  # one chat turn, greedy, printed as text
+out/model/build/model                          # chat in the terminal
 ```
+
+### Chat in the terminal
+
+Run the generated `model` with no arguments in a terminal and it opens a chat. The KV cache keeps the conversation. Answers stream as they are generated and Esc stops one. After each answer a status line gives the token count, decode speed, time to the first token and how much of the context is used. Keys: arrows to edit, Up and Down for history, Ctrl-A/E/U/W/L. Commands: `/reset`, `/stats`, `/help`, `/quit` (or Ctrl-D). It uses ANSI escapes and termios only, no library. Piped input gets the plain line mode (`model -i`).
+
+```
+qwen2.5-0.5b-instruct-q4_k_m.gguf
+26.7 MB model RAM, context 1024 tokens, 1 core, greedy. /help for commands, Esc stops an answer, Ctrl-D quits.
+
+> My name is Ada and I live in Turin.
+Hello Ada! It's a pleasure to meet you. ...
+47 tokens, 86.7 tok/s, first token 251 ms, context 89/1024
+
+> What is my real name?
+Your real name is Ada.
+```
+
+The kernel image gives the same chat on its serial console: the same prompt and status line, Esc to stop, and `/help`, `/stats`, `/reset`, `/off`.
 
 To see every compiler decision, print the IR after any pass:
 

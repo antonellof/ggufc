@@ -14,13 +14,15 @@
 #define M_VOCAB 151936
 #define M_CTX 2048
 #define M_UBATCH 32
-#define M_CORES 1
+#define M_CORES 4
 #define M_ROPE_HALF 32
 #define M_ARENA_F32 339968
 #define M_ARENA_I8 155648
 #define M_ARENA_U16 9728
 #define M_WEIGHTS_BYTES 398318464UL
 #define M_WEIGHTS_CRC32 0xc8975d2eu /* CRC-32 (zlib) of weights.bin */
+
+#define M_SOURCE "qwen2.5-0.5b-instruct-q4_k_m.gguf" /* the GGUF this model was compiled from */
 
 /* Tokenizer: end of sequence, end of an assistant turn (generation stops at either). */
 #define M_TOK_EOS 151645
@@ -37,9 +39,21 @@
  * the model adds one. */
 #define M_CHAT_TRIM 0
 
+/* Multicore state (M_CORES > 1): the barrier and the job core 0 hands to the
+ * workers. Zero before the workers start (a static m_ctx is). */
+typedef struct m_sync {
+    uint32_t count, gen; /* barrier */
+    uint32_t job, kind;  /* job counter and kind */
+    int32_t nb, row, p0;
+    uint32_t ready;      /* workers started (platform start up check) */
+    const int32_t *tok;
+    float *logits;
+} m_sync;
+
 /* Every buffer of the model. Statically sized; the caller owns one instance
  * (normally a static variable). No other memory is used. */
 struct m_ctx {
+    m_sync sync;  /* multicore: barrier and job state, must start zeroed */
     int32_t pos; /* tokens in the KV cache */
     float k_cache[M_N_LAYER][M_CTX][M_KV_ROW];
     float v_cache[M_N_LAYER][M_CTX][M_KV_ROW];

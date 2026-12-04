@@ -16,7 +16,7 @@ make -s -C "$D" FREESTANDING=1 >/dev/null
 R=$D/build/chat
 mkdir -p "$R"
 "$D/build/fs/model" -I "$N" < "$Q" > "$R/hosted.txt" 2>/dev/null
-{ cat "$Q"; echo "/off"; } | qemu-system-aarch64 -M virt -accel "$ACCEL" -cpu host -smp "$SMP" -m 1G -nographic -no-reboot \
+{ cat "$Q"; echo "/off"; } | timeout 600 qemu-system-aarch64 -M virt -accel "$ACCEL" -cpu host -smp "$SMP" -m 1G -nographic -no-reboot \
     -kernel "$D/build/image/model.img" -append "hash=1 max_tokens=$N" | tr -d '\r' > "$R/serial.txt"
 h=$(grep -E '^(ids:|logits_crc32:)' "$R/hosted.txt")
 s=$(grep -E '^(> )?(ids:|logits_crc32:)' "$R/serial.txt" | sed 's/^> //')

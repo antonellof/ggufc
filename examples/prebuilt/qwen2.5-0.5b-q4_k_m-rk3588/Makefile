@@ -10,8 +10,12 @@ CC = cc
 endif
 CFLAGS ?= -O3 -mcpu=cortex-a76
 STRICT = -std=c99 -Wall -Wextra -Wpedantic -Werror -Wvla
-SRC = model.c model.h kernels_generic.c kernels_neon.c rt.h tokenizer.c unicode_flags.h
+SRC = model.c model.h kernels_generic.c kernels_neon.c kernels_sync.c rt.h tokenizer.c unicode_flags.h
 FREESTANDING ?= 0
+
+# weights.bin is linked into the programs (weights.S)
+WEXT = 
+WOBJ = $(B)/weights.o
 
 ifeq ($(FREESTANDING),1)
 B = build/fs
@@ -39,25 +43,25 @@ $(B)/rt.o: rt.c rt.h
 
 $(B)/model.o: $(SRC)
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -c model.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -c model.c -o $@
 
 $(B)/main.o: main.c model.h
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) -c main.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(WEXT) -c main.c -o $@
 
-$(B)/model: $(B)/model.o $(B)/main.o $(B)/weights.o $(RT)
-	$(CC) -o $@ $^ -lm
+$(B)/model: $(B)/model.o $(B)/main.o $(WOBJ) $(RT)
+	$(CC) -o $@ $^ -lm -lpthread
 
 $(B)/model_dump.o: $(SRC)
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -DLOGITS_DUMP -c model.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -DLOGITS_DUMP -c model.c -o $@
 
 $(B)/main_dump.o: main.c model.h
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) -DLOGITS_DUMP -c main.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(WEXT) -DLOGITS_DUMP -c main.c -o $@
 
-$(B)/model_dump: $(B)/model_dump.o $(B)/main_dump.o $(B)/weights.o $(RT)
-	$(CC) -o $@ $^ -lm
+$(B)/model_dump: $(B)/model_dump.o $(B)/main_dump.o $(WOBJ) $(RT)
+	$(CC) -o $@ $^ -lm -lpthread
 
 check-freestanding:
 	$(MAKE) FREESTANDING=1 build/fs/model.o build/fs/rt.o build/fs/weights.o
@@ -98,7 +102,7 @@ $(I)/rt.o: rt.c rt.h
 
 $(I)/platform.o: platform.c model.h
 	@mkdir -p $(I)
-	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -mstrict-align -fno-stack-protector $(IMAGE_DEFS) -DM_UART_BASE=0xfeb50000ul -DM_UART_NS16550 -DM_UART_SHIFT=2 -c platform.c -o $@
+	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -mstrict-align -fno-stack-protector $(IMAGE_DEFS) -DM_UART_BASE=0xfeb50000ul -DM_UART_NS16550 -DM_UART_SHIFT=2 -DM_CPU_LIST=0x400,0x500,0x600,0x700 -c platform.c -o $@
 
 $(I)/boot.o: boot_aarch64.S
 	@mkdir -p $(I)
@@ -109,7 +113,7 @@ $(I)/weights.o: weights.S weights.bin
 	$(IMAGE_CC) -DWEIGHTS_BIN='"weights.bin"' -c weights.S -o $@
 
 $(I)/model.elf: image.ld $(I)/boot.o $(I)/platform.o $(I)/model.o $(I)/rt.o $(I)/weights.o
-	$(LD_LLD) -T image.ld --defsym=M_LOAD_ADDR=0x10000000 --defsym=M_STACK_BYTES=0x100000 --defsym=M_CORES=1 -nostdlib --gc-sections --no-undefined -o $@ $(I)/boot.o $(I)/platform.o $(I)/model.o $(I)/rt.o $(I)/weights.o
+	$(LD_LLD) -T image.ld --defsym=M_LOAD_ADDR=0x10000000 --defsym=M_STACK_BYTES=0x100000 --defsym=M_CORES=4 --defsym=M_MAIN_STACK=1 -nostdlib --gc-sections --no-undefined -o $@ $(I)/boot.o $(I)/platform.o $(I)/model.o $(I)/rt.o $(I)/weights.o
 
 $(I)/model.img: $(I)/model.elf
 	$(OBJCOPY) -O binary $< $@
@@ -128,10 +132,10 @@ $(J)/model.o: $(SRC)
 
 $(J)/platform.o: platform.c model.h
 	@mkdir -p $(J)
-	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -ffreestanding -mstrict-align -fno-stack-protector -DM_UART_BASE=0xfeb50000ul -DM_UART_NS16550 -DM_UART_SHIFT=2 -c platform.c -o $@
+	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -ffreestanding -mstrict-align -fno-stack-protector -DM_UART_BASE=0xfeb50000ul -DM_UART_NS16550 -DM_UART_SHIFT=2 -DM_CPU_LIST=0x400,0x500,0x600,0x700 -c platform.c -o $@
 
 $(J)/model.elf: image.ld $(I)/boot.o $(J)/platform.o $(J)/model.o $(I)/rt.o
-	$(LD_LLD) -T image.ld --defsym=M_LOAD_ADDR=0x10000000 --defsym=M_STACK_BYTES=0x100000 --defsym=M_CORES=1 -nostdlib --gc-sections --no-undefined -o $@ $(I)/boot.o $(J)/platform.o $(J)/model.o $(I)/rt.o
+	$(LD_LLD) -T image.ld --defsym=M_LOAD_ADDR=0x10000000 --defsym=M_STACK_BYTES=0x100000 --defsym=M_CORES=4 --defsym=M_MAIN_STACK=1 -nostdlib --gc-sections --no-undefined -o $@ $(I)/boot.o $(J)/platform.o $(J)/model.o $(I)/rt.o
 
 $(J)/model.img: $(J)/model.elf
 	$(OBJCOPY) -O binary $< $@

@@ -210,6 +210,9 @@ fn convert(args: &[String]) -> Result<(), String> {
     let mut tgt = tgt;
     if let Some(n) = o.get("--cores") {
         tgt.cores = n.parse().ok().filter(|n| (1..=64).contains(n)).ok_or(format!("--cores {n}: must be in 1..64"))?;
+        if let Some(i) = tgt.image.as_ref().filter(|i| !i.cpus.is_empty() && tgt.cores as usize > i.cpus.len()) {
+            return Err(format!("--cores {n}: the profile's cpus lists {} CPUs", i.cpus.len()));
+        }
     }
     let g = Gguf::open(gguf_path).map_err(|e| e.to_string())?;
 
@@ -267,7 +270,7 @@ fn convert(args: &[String]) -> Result<(), String> {
     }
     if let (Some(img), Some(ram)) = (&tgt.image, tgt.ram_bytes) {
         // load offset + weights + model context + a stack per core; code and tables come on top
-        let need = (img.load_addr - img.ram_base) + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + img.stack_bytes * u64::from(tgt.cores);
+        let need = (img.load_addr - img.ram_base) + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty()));
         if need > ram {
             return Err(format!("target {}: the image needs at least {need} bytes of RAM, ram_bytes is {ram}", tgt.name));
         }
@@ -276,7 +279,7 @@ fn convert(args: &[String]) -> Result<(), String> {
     // alignment), 2 MiB aligned; the weights must fit in RAM there too
     if let (Some(img), Some(ram)) = (tgt.image.as_mut(), tgt.ram_bytes) {
         const MIB2: u64 = 2 << 20;
-        let end = img.load_addr + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + img.stack_bytes * u64::from(tgt.cores) + (32 << 20);
+        let end = img.load_addr + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty())) + (32 << 20);
         img.initrd_addr = end.div_ceil(MIB2) * MIB2;
         if img.initrd_addr + k.weights_bytes.unwrap_or(0) > img.ram_base + ram {
             return Err(format!("target {}: no room for the weights as initrd above the image in ram_bytes {ram}", tgt.name));

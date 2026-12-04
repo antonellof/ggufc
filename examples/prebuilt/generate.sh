@@ -18,8 +18,8 @@ gen() { # <gguf> <profile> <name> [cores]
 gen smollm2-135m-instruct-q4_k_m.gguf host-generic smollm2-135m-q4_k_m-portable-c
 gen smollm2-135m-instruct-q4_k_m.gguf aarch64-neon-dotprod smollm2-135m-q4_k_m-arm64
 gen smollm2-135m-instruct-q4_k_m.gguf qemu-virt smollm2-135m-q4_k_m-qemu 4
-gen smollm2-135m-instruct-q4_k_m.gguf raspi4 smollm2-135m-q4_k_m-raspi4
-gen smollm2-135m-instruct-q4_k_m.gguf rk3588 smollm2-135m-q4_k_m-rk3588
+gen smollm2-135m-instruct-q4_k_m.gguf raspi4 smollm2-135m-q4_k_m-raspi4 4
+gen smollm2-135m-instruct-q4_k_m.gguf rk3588 smollm2-135m-q4_k_m-rk3588 4
 gen qwen2.5-0.5b-instruct-q4_k_m.gguf aarch64-neon-dotprod qwen2.5-0.5b-q4_k_m-arm64
 gen qwen2.5-0.5b-instruct-q4_k_m.gguf qemu-virt qwen2.5-0.5b-q4_k_m-qemu 4
-gen qwen2.5-0.5b-instruct-q4_k_m.gguf rk3588 qwen2.5-0.5b-q4_k_m-rk3588
+gen qwen2.5-0.5b-instruct-q4_k_m.gguf rk3588 qwen2.5-0.5b-q4_k_m-rk3588 4

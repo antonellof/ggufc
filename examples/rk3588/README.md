@@ -16,6 +16,12 @@ ggufc convert qwen2.5-0.5b-instruct-q4_k_m.gguf --target targets/rk3588.toml --c
 ggufc image out/rk             # out/rk/build/image/model.img, out/rk/boot.scr
 ```
 
+The profile computes on the four Cortex-A76 (`cpus = ["0x400", "0x500", "0x600",
+"0x700"]`). U-Boot starts the image on an A55, so the image moves its main loop to the
+first A76 and parks the A55. To keep the main loop on the boot A55 and compute on it
+plus three A76, set `cpus = ["0x0", "0x400", "0x500", "0x600"]`. Which is faster will
+be measured on the board. `/stats` on the console shows the main CPU.
+
 ## Boot media
 
 Copy `out/rk/boot.scr` and `out/rk/build/image/model.img` to the first partition (FAT or

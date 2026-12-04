@@ -4,7 +4,10 @@
 //! else are errors (no new dependency for this).
 //!
 //! `platform = "image"` (default "hosted") builds the model as an arm64 kernel image too
-//! and needs `triple`, `console`, `ram_base`, `load_addr` and `ram_bytes`.
+//! and needs `triple`, `console`, `ram_base`, `load_addr` and `ram_bytes`. It may list
+//! the CPUs that compute, by MPIDR: `cpus = ["0x400", "0x500"]` (the first one runs the
+//! main loop; when the boot CPU is not listed, the image moves there and parks the boot
+//! CPU). Without `cpus`: the boot CPU, then the device tree's other CPUs in order.
 
 use std::collections::BTreeMap;
 
@@ -108,7 +111,8 @@ impl Target {
             V::I(i) if i >= 0 => Ok(i as u64),
             _ => Err(format!("'{k}' must be a non negative integer")),
         };
-        let cores = match m.remove("cores") {
+        let cores_key = m.remove("cores");
+        let cores = match cores_key {
             None => 1,
             Some(V::I(i)) if (1..=64).contains(&i) => i as u32,
             Some(_) => return Err("'cores' must be an integer in 1..64".into()),
@@ -146,7 +150,29 @@ impl Target {
                 if !ram_base.is_multiple_of(MIB2) || !load_addr.is_multiple_of(MIB2) || load_addr < ram_base || load_addr >= ram_base + ram {
                     return Err("ram_base and load_addr must be 2 MiB aligned, with load_addr inside [ram_base, ram_base + ram_bytes)".into());
                 }
-                (Some(ggufc_emit_c::ImageInfo { triple, uart_base, ns16550_shift, ram_base, load_addr, stack_bytes: 1 << 20, initrd_addr: 0 }), Some(ram))
+                let cpus = match m.remove("cpus") {
+                    None => vec![],
+                    Some(v) => {
+                        let list = a(v, "cpus")?;
+                        let mut out = vec![];
+                        for c in &list {
+                            let n = match c.strip_prefix("0x") {
+                                Some(h) => u64::from_str_radix(h, 16),
+                                None => c.parse(),
+                            }
+                            .map_err(|_| format!("cpus: '{c}' is not an MPIDR (decimal or 0x hex)"))?;
+                            if n & !0x00ff_00ff_ffff != 0 || out.contains(&n) {
+                                return Err(format!("cpus: '{c}' is not a valid MPIDR affinity, or is listed twice"));
+                            }
+                            out.push(n);
+                        }
+                        if out.is_empty() || out.len() > 64 {
+                            return Err("cpus: list 1 to 64 MPIDRs".into());
+                        }
+                        out
+                    }
+                };
+                (Some(ggufc_emit_c::ImageInfo { triple, uart_base, ns16550_shift, ram_base, load_addr, stack_bytes: 1 << 20, initrd_addr: 0, cpus }), Some(ram))
             }
             other => return Err(format!("platform '{other}' is not supported (hosted, image)")),
         };
@@ -158,6 +184,14 @@ impl Target {
             ["neon", "dotprod"] => Isa::Neon,
             other => return Err(format!("unsupported isa {other:?} (supported: [] and [\"neon\", \"dotprod\"])")),
         };
+        // with a cpu list and no `cores`, compute on all listed cpus
+        let cores = match (&image, cores_key) {
+            (Some(i), None) if !i.cpus.is_empty() => i.cpus.len() as u32,
+            _ => cores,
+        };
+        if let Some(i) = image.as_ref().filter(|i| !i.cpus.is_empty() && cores as usize > i.cpus.len()) {
+            return Err(format!("cores = {cores} but cpus lists {} CPUs", i.cpus.len()));
+        }
         Ok(Target { name, isa, cc, cflags, ubatch, cores, align, image, ram_bytes })
     }
 }
@@ -198,6 +232,12 @@ mod tests {
         assert_eq!(Target::parse(&img.replace("pl011@0x09000000", "ns16550@0x09000000,shift=0")).unwrap().image.unwrap().ns16550_shift, Some(0));
         assert!(Target::parse(&img.replace("pl011@0x09000000", "ns16550@0x09000000,shift=1")).unwrap_err().contains("console"));
         assert!(Target::parse(&img.replace("pl011", "uart9")).unwrap_err().contains("console"));
+        let big = Target::parse(&format!("{img}cpus = [\"0x400\", \"0x500\", \"0x600\", \"0x700\"]\n")).unwrap();
+        assert_eq!((big.cores, big.image.unwrap().cpus), (4, vec![0x400, 0x500, 0x600, 0x700]));
+        assert_eq!(Target::parse(&format!("{img}cores = 2\ncpus = [\"4\", \"5\", \"6\"]\n")).unwrap().cores, 2);
+        assert!(Target::parse(&format!("{img}cores = 4\ncpus = [\"4\", \"5\"]\n")).unwrap_err().contains("lists 2"));
+        assert!(Target::parse(&format!("{img}cpus = [\"4\", \"4\"]\n")).unwrap_err().contains("twice"));
+        assert!(Target::parse(&format!("{img}cpus = [\"x\"]\n")).unwrap_err().contains("MPIDR"));
         assert!(Target::parse(&format!("{ok}console = \"pl011@0x0\"\n")).unwrap_err().contains("unknown key 'console'"));
         assert!(Target::parse(&img.replace("ram_bytes = 1_073_741_824\n", "")).unwrap_err().contains("ram_bytes"));
     }
