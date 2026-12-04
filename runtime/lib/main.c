@@ -22,7 +22,8 @@
  *     Evaluates the first n_prompt ids as one m_eval call, then generates n_gen
  *     tokens greedily. Prints the generated ids, then one JSON line with timings.
  *
- *   model -i [n_gen]   questions from stdin as one conversation (-I: plus ids and CRC)
+ *   model -i [n_gen]   chat: questions from stdin as one conversation, streamed, with a
+ *                      prompt on a terminal (-I: plus ids and CRC, for tests)
  * LOGITS_DUMP build:
  *   model <ids-file> <n_prompt> <out.logits>
  *     Evaluates the first n_prompt ids as one m_eval call, then every remaining id
@@ -39,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "model.h"
 
@@ -46,7 +48,6 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 const unsigned char *m_weights_base;
 
@@ -300,20 +301,26 @@ static int run_conversation(int n_gen, int hash) {
     char piece[256];
     const m_sample_cfg greedy = {0.0f, 1, 1.0f};
     int conv = 0;
+    const int tty = isatty(0) && !hash; /* a person typing: prompt and stream */
     const int n_end = m_chat_prefix(M_ROLE_END, end_ids, 16);
     if (n_end < 0) {
         fprintf(stderr, "cannot tokenize the end of turn piece\n");
         return 1;
     }
+    if (tty) printf("%d token context; /reset starts a new conversation, Ctrl-D quits\n> ", M_CTX);
+    fflush(stdout);
     while (fgets(line, sizeof line, stdin)) {
         uint32_t rng = 1, crc = 0;
         int n = 0, i, n_out = 0;
         size_t len = strlen(line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
-        if (!len) continue;
-        if (!strcmp(line, "/reset")) {
-            conv = 0;
-            printf("[new conversation]\n");
+        if (!len || !strcmp(line, "/reset")) {
+            if (len) {
+                conv = 0;
+                printf("[new conversation]\n");
+            }
+            if (tty) printf("> ");
+            fflush(stdout);
             continue;
         }
         if (conv) {
@@ -347,6 +354,7 @@ static int run_conversation(int n_gen, int hash) {
             if (tok == M_TOK_EOS || tok == M_TOK_EOT) break;
             k = m_detokenize(tok, piece, (int)sizeof piece);
             if (k > 0) fwrite(piece, 1, (size_t)k, stdout);
+            if (tty) fflush(stdout);
             if (ctx.pos + 1 + n_end > M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) break;
         }
         printf("\n");
@@ -355,6 +363,7 @@ static int run_conversation(int n_gen, int hash) {
             for (i = 0; i < n_out; i++) printf(" %d", (int)ids[n + i]);
             printf("\nlogits_crc32: %08x\n", (unsigned)crc);
         }
+        if (tty) printf("> ");
         fflush(stdout);
         conv = ctx.pos + n_end <= M_CTX && m_eval(&ctx, end_ids, n_end, logits) == 0;
     }

@@ -145,7 +145,7 @@ The capital of France is Paris. It is a city that has been a beacon of culture, 
 {"platform": "image", "n_prompt": 37, "n_gen": 64, ..., "first_token_ms_since_entry": 54.7, ...}
 ```
 
-Without `prompt=` the image is a chat console: questions are typed on the serial line and form one conversation, with the KV cache keeping the earlier turns. `/reset` starts a new conversation and `/off` powers off. `tests/image/chat.sh` checks a whole conversation against the hosted build (`model -i`), bit for bit for every turn:
+Without `prompt=` the image is a chat console: questions are typed on the serial line and form one conversation, with the KV cache keeping the earlier turns. `/reset` starts a new conversation and `/off` powers off. `tests/image/chat.sh` checks a whole conversation against the hosted build, bit for bit for every turn (the hosted build has the same chat in a terminal: `model -i`):
 
 ```
 > My name is Ada and I live in Turin.
