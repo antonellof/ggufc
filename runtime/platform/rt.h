@@ -14,5 +14,8 @@ float expf(float x);
 float sqrtf(float x);
 float fabsf(float x);
 float nearbyintf(float x);
+float sinf(float x);
+float cosf(float x);
+float erff(float x);
 
 #endif

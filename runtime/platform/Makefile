@@ -2,7 +2,8 @@
 CC ?= cc
 STRICT = -std=c99 -Wall -Wextra -Wpedantic -Werror -Wvla
 REN = -Dmemcpy=m_rt_memcpy -Dmemmove=m_rt_memmove -Dmemset=m_rt_memset -Dstrlen=m_rt_strlen -Dexpf=m_rt_expf \
-      -Dsqrtf=m_rt_sqrtf -Dfabsf=m_rt_fabsf -Dnearbyintf=m_rt_nearbyintf
+      -Dsqrtf=m_rt_sqrtf -Dfabsf=m_rt_fabsf -Dnearbyintf=m_rt_nearbyintf \
+      -Dsinf=m_rt_sinf -Dcosf=m_rt_cosf -Derff=m_rt_erff
 
 test: build/test_rt
 	./build/test_rt

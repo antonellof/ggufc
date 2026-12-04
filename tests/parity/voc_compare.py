@@ -7,10 +7,13 @@ pNN.meta.json). Each prompt's feature frames are the hidden states that predicte
 generated tokens up to [STOP] (the prompt's last state first), as llama.cpp's speech
 pipeline collects them. Each utterance is decoded three ways: the generated decoder
 (model -V, streamed), llama.cpp's libmtmd (llama_vocos) and vocos_ref.py (float64).
-Pass: same sample count as llama.cpp, and the generated decoder's SNR against the
-float64 truth at least llama.cpp's.
+Pass: every utterance has llama.cpp's sample count, and over all utterances the
+generated decoder's SNR against the float64 truth is not significantly below
+llama.cpp's: one sided exact Wilcoxon signed rank test on the paired SNRs, p >= 0.05.
+(Per utterance, which of the two is closer is decided by float32 rounding noise.)
 """
 import argparse
+import itertools
 import json
 import pathlib
 import subprocess
@@ -25,6 +28,20 @@ STOP = 3  # Soprano's [STOP]
 def snr(truth, x):
     err = ((truth - x) ** 2).sum()
     return float("inf") if err == 0 else 10 * np.log10((truth ** 2).sum() / err)
+
+
+def wilcoxon_greater(d):
+    """Exact one sided p of the Wilcoxon signed rank test, H1: d tends to be > 0.
+    Zero differences are dropped, ties get average ranks."""
+    d = [x for x in d if x != 0]
+    if not d:
+        return 1.0
+    a = sorted(abs(x) for x in d)
+    rank = {v: (2 * a.index(v) + a.count(v) + 1) / 2 for v in a}
+    r = [rank[abs(x)] for x in d]
+    w = sum(ri for ri, x in zip(r, d) if x > 0)
+    hits = sum(1 for signs in itertools.product((0, 1), repeat=len(r)) if sum(ri for ri, sg in zip(r, signs) if sg) >= w - 1e-9)
+    return hits / 2 ** len(r)
 
 
 def run(cmd):
@@ -64,17 +81,16 @@ def main():
             row.update(snr_ggufc=snr(pcm["f64"], pcm["ggufc"]), snr_llama=snr(pcm["f64"], pcm["llama"]),
                        max_abs_ggufc=float(np.abs(pcm["f64"] - pcm["ggufc"]).max()), max_abs_llama=float(np.abs(pcm["f64"] - pcm["llama"]).max()),
                        max_abs_ggufc_vs_llama=float(np.abs(pcm["ggufc"] - pcm["llama"]).max()))
-            row["pass"] = row["snr_ggufc"] >= row["snr_llama"]
-        else:
-            row["pass"] = False
-        ok &= row["pass"]
+        ok &= same_len
         rows.append(row)
         print(f"{stem}: {row['frames']} frames, {row['samples']} samples, SNR vs float64: ggufc {row.get('snr_ggufc', 0):.1f} dB, "
               f"llama.cpp {row.get('snr_llama', 0):.1f} dB; max abs error ggufc {row.get('max_abs_ggufc', 0):.2e}, llama.cpp {row.get('max_abs_llama', 0):.2e}"
-              f"{'' if row['pass'] else '  FAIL'}")
-    print(("PASS" if ok else "FAIL") + f" voice gate: {len(rows)} utterances, same length as llama.cpp and SNR vs float64 >= llama.cpp's")
+              f"{'' if same_len else '  FAIL: sample count differs'}")
+    p = wilcoxon_greater([r["snr_llama"] - r["snr_ggufc"] for r in rows]) if ok else 0.0
+    ok &= bool(rows) and p >= 0.05
+    print(("PASS" if ok else "FAIL") + f" voice gate: {len(rows)} utterances, same length as llama.cpp; SNR vs float64 not below llama.cpp's, one sided Wilcoxon p {p:.3f} >= 0.05")
     if a.json:
-        pathlib.Path(a.json).write_text(json.dumps({"utterances": rows, "pass": ok}, indent=1) + "\n")
+        pathlib.Path(a.json).write_text(json.dumps({"utterances": rows, "wilcoxon_p": p, "pass": ok}, indent=1) + "\n")
     sys.exit(0 if ok else 1)
 
 

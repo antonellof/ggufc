@@ -1,6 +1,8 @@
 /* The GGUFC freestanding set (see rt.h). Portable C99; results do not depend on
  * the platform: sqrtf, fabsf and nearbyintf are exact (correctly rounded, round to
- * nearest even), expf is within 2 ulp. Assumes IEEE binary32 floats in the
+ * nearest even), expf is within 2 ulp, sinf, cosf and erff within 1 ulp (sinf and
+ * cosf for |x| <= 2^16, beyond that their argument reduction loses accuracy; the
+ * speech decoder's phases stay far below). Assumes IEEE binary32 floats in the
  * default rounding mode, which every supported target has. */
 #include <stdint.h>
 
@@ -140,4 +142,129 @@ float expf(float x) {
     }
     if (k > 127) return p * 2.0f * from_bits((uint32_t)(k - 1 + 127) << 23);
     return p * from_bits((uint32_t)(k + 127) << 23);
+}
+
+/* ---- sinf, cosf, erff: evaluated in double, then rounded once ---- */
+
+/* x = k pi/2 + r, |r| <= pi/4 (for |x| <= 2^16: pi/2 in three parts, k below 2^17,
+ * so k * part is exact for the first two). Returns k mod 4. */
+static int m_pio2(float x, double *r) {
+    const double k = (double)nearbyintf(x * 0.636619772f);
+    const double p1 = 1.5707963267341256e+00, p2 = 6.0771005065061922e-11, p3 = 2.0222662487959506e-21;
+    double t = (double)x - k * p1;
+    t = t - k * p2;
+    t = t - k * p3;
+    /* the float estimate of k can be one off near the boundaries */
+    if (t > 0.7853981633974483) {
+        t = t - p1;
+        t = t - p2;
+        *r = t;
+        return ((int)k + 1) & 3;
+    }
+    if (t < -0.7853981633974483) {
+        t = t + p1;
+        t = t + p2;
+        *r = t;
+        return ((int)k - 1) & 3;
+    }
+    *r = t;
+    return (int)k & 3;
+}
+
+static double m_sin_d(double r) { /* |r| <= pi/4, Taylor to r^15 */
+    const double z = r * r;
+    double p = -7.6471637318198164e-13;
+    p = p * z + 1.6059043836821613e-10;
+    p = p * z + -2.5052108385441720e-08;
+    p = p * z + 2.7557319223985888e-06;
+    p = p * z + -1.9841269841269841e-04;
+    p = p * z + 8.3333333333333332e-03;
+    p = p * z + -1.6666666666666666e-01;
+    const double q = p * z;
+    const double u = r * q;
+    return r + u;
+}
+
+static double m_cos_d(double r) { /* |r| <= pi/4, Taylor to r^16 */
+    const double z = r * r;
+    double p = 4.7794773323873853e-14;
+    p = p * z + -1.1470745597729725e-11;
+    p = p * z + 2.0876756987868100e-09;
+    p = p * z + -2.7557319223985888e-07;
+    p = p * z + 2.4801587301587302e-05;
+    p = p * z + -1.3888888888888889e-03;
+    p = p * z + 4.1666666666666664e-02;
+    p = p * z + -0.5;
+    const double q = p * z;
+    return 1.0 + q;
+}
+
+float sinf(float x) {
+    double r;
+    if (x != x || x - x != 0.0f) return x - x; /* NaN for NaN and infinities */
+    switch (m_pio2(x, &r)) {
+    case 0: return (float)m_sin_d(r);
+    case 1: return (float)m_cos_d(r);
+    case 2: return (float)-m_sin_d(r);
+    default: return (float)-m_cos_d(r);
+    }
+}
+
+float cosf(float x) {
+    double r;
+    if (x != x || x - x != 0.0f) return x - x;
+    switch (m_pio2(x, &r)) {
+    case 0: return (float)m_cos_d(r);
+    case 1: return (float)-m_sin_d(r);
+    case 2: return (float)-m_cos_d(r);
+    default: return (float)m_sin_d(r);
+    }
+}
+
+/* i! as a double, exact for i <= 18. */
+static double m_fact(int i) {
+    double f = 1.0;
+    for (int k = 2; k <= i; k++) f = f * k;
+    return f;
+}
+
+/* exp in double for -40 < x <= 0: x = n ln2 + r, Taylor to r^13. */
+static double m_exp_d(double x) {
+    const double n = (double)(int)(x * 1.4426950408889634 - 0.5);
+    double r = x - n * 6.9314718036912382e-01;
+    r = r - n * 1.9082149292705877e-10;
+    double p = 1.0 / 6227020800.0;
+    for (int i = 12; i >= 1; i--) p = p * r + 1.0 / m_fact(i);
+    p = p * r + 1.0;
+    union {
+        double d;
+        uint64_t u;
+    } s;
+    s.u = (uint64_t)((int)n + 1023) << 52;
+    return p * s.d;
+}
+
+/* erf: Taylor series for |x| < 2; for 2 <= |x| < 4, 1 - erfc with erfc's continued
+ * fraction exp(-x^2) / sqrt(pi) / (x + (1/2) / (x + 1 / (x + (3/2) / (x + ...))))
+ * evaluated from the bottom; 1 beyond (erfc(4) is below half an ulp of 1). */
+float erff(float x) {
+    if (x != x) return x;
+    const double a = (double)fabsf(x);
+    double e;
+    if (a < 2.0) {
+        const double z = a * a;
+        double term = a, sum = a;
+        for (int n = 1; n < 40; n++) {
+            term = term * -z / n;
+            sum = sum + term / (2 * n + 1);
+        }
+        e = sum * 1.1283791670955126;
+    } else if (a < 4.0) {
+        double f = a;
+        for (int k = 60; k >= 1; k--) f = a + (k * 0.5) / f;
+        e = 1.0 - m_exp_d(-a * a) * 0.5641895835477563 / f;
+    } else {
+        e = 1.0;
+    }
+    return (float)(x < 0.0f ? -e : e);
 }
