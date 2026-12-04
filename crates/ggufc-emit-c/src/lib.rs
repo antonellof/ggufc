@@ -391,6 +391,9 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
     let tok = k.tok.as_ref().ok_or("emit: run add_tokenizer first")?;
     h += "/* Tokenizer: end of sequence, end of an assistant turn (generation stops at either). */\n";
     let _ = writeln!(h, "#define M_TOK_EOS {}\n#define M_TOK_EOT {}", tok.eos, tok.chat.eot);
+    if let Some([text, start]) = tok.tts {
+        let _ = writeln!(h, "#define M_TOK_TTS_TEXT {text}  /* text to speech prompt: EOS, TEXT, text, START */\n#define M_TOK_TTS_START {start}");
+    }
     h += "/* Chat pieces for m_chat_prefix: role headers, end of turn, and the system turn the\n * template adds when a conversation has none (empty if it adds none). */\n";
     h += "#define M_ROLE_SYSTEM 0\n#define M_ROLE_USER 1\n#define M_ROLE_ASSISTANT 2\n#define M_ROLE_END 3\n#define M_ROLE_DEFAULT_SYSTEM 4\n";
     h += "/* 1: the template trims message content (leading and trailing whitespace); a caller\n * of m_tokenize for a message trims it first. The system pieces open with BOS when\n * the model adds one. */\n";

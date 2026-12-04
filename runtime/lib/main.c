@@ -27,6 +27,10 @@
  *   model -V <feats.f32> <out.pcm>   (with a speech decoder) frames of M_DIM floats
  *                      through m_voice_push one by one, then m_voice_end; writes the
  *                      float32 PCM (M_VOICE_RATE Hz)
+ *   model -s "text" <out.wav>   (with a speech decoder) text to speech: the prompt
+ *                      [STOP][TEXT]text[START], greedy tokens until [STOP], each hidden
+ *                      state that predicted a token streamed through m_voice_push;
+ *                      writes 16 bit mono WAV (-S: plus the generated ids)
  * LOGITS_DUMP build:
  *   model <ids-file> <n_prompt> <out.logits> [out.hidden]
  *     Evaluates the first n_prompt ids as one m_eval call, then every remaining id
@@ -689,6 +693,97 @@ static int run_voice(const char *in_path, const char *out_path) {
 }
 #endif
 
+#if defined(M_VOICE) && defined(M_TOK_TTS_TEXT) && !defined(LOGITS_DUMP)
+static void put_le(FILE *f, uint32_t v, int n) {
+    for (int i = 0; i < n; i++) fputc((int)((v >> (8 * i)) & 0xffu), f);
+}
+
+/* Appends n float samples to f as 16 bit PCM (clamped). */
+static long put_pcm(FILE *f, const float *pcm, int n) {
+    for (int i = 0; i < n; i++) {
+        float x = pcm[i] * 32767.0f;
+        x = x > 32767.0f ? 32767.0f : (x < -32768.0f ? -32768.0f : x);
+        put_le(f, (uint32_t)(int32_t)(x < 0.0f ? x - 0.5f : x + 0.5f), 2);
+    }
+    return n;
+}
+
+static void wav_header(FILE *f, long samples) {
+    const uint32_t data = (uint32_t)samples * 2u;
+    fwrite("RIFF", 1, 4, f);
+    put_le(f, 36u + data, 4);
+    fwrite("WAVEfmt ", 1, 8, f);
+    put_le(f, 16, 4);
+    put_le(f, 1, 2); /* PCM */
+    put_le(f, 1, 2); /* mono */
+    put_le(f, M_VOICE_RATE, 4);
+    put_le(f, M_VOICE_RATE * 2u, 4);
+    put_le(f, 2, 2);
+    put_le(f, 16, 2);
+    fwrite("data", 1, 4, f);
+    put_le(f, data, 4);
+}
+
+/* -s / -S: text to speech into a WAV file, streamed: audio is written while tokens are
+ * still generated. */
+static int run_say(const char *text, const char *out_path, int show_ids) {
+    static float logits[M_VOCAB], h[M_DIM], pcm[M_VOICE_MAX_PUSH > M_VOICE_MAX_END ? M_VOICE_MAX_PUSH : M_VOICE_MAX_END];
+    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    uint32_t rng = 1;
+    long total = 0;
+    int n_gen = 0, k;
+    double t_first = -1.0;
+    FILE *out = fopen(out_path, "wb");
+    if (!out) {
+        fprintf(stderr, "cannot open %s\n", out_path);
+        return 1;
+    }
+    wav_header(out, 0);
+    const double t0 = now_ms();
+    ids[0] = M_TOK_EOS;
+    ids[1] = M_TOK_TTS_TEXT;
+    const int nt = m_tokenize(text, ids + 2, M_CTX - 3);
+    if (nt < 0) {
+        fprintf(stderr, "text too long\n");
+        return 1;
+    }
+    const int n = nt + 3;
+    ids[n - 1] = M_TOK_TTS_START;
+    m_init(&ctx);
+    m_voice_init(&voice);
+    if (m_eval(&ctx, ids, n, logits) != 0) return 1;
+    while (n + n_gen < M_CTX) {
+        const int32_t tok = m_sample(logits, &greedy, &rng);
+        ids[n + n_gen++] = tok;
+        if (tok == M_TOK_EOS) break;
+        /* the hidden state that predicted a speech token is one decoder frame */
+        if (m_hidden(&ctx, h) != M_DIM || (k = m_voice_push(&voice, h, pcm, (int)(sizeof pcm / sizeof pcm[0]))) < 0) return 1;
+        if (k > 0 && t_first < 0.0) t_first = now_ms() - t0;
+        total += put_pcm(out, pcm, k);
+        if (m_eval(&ctx, &tok, 1, logits) != 0) return 1;
+    }
+    k = m_voice_end(&voice, pcm, (int)(sizeof pcm / sizeof pcm[0]));
+    if (k < 0) {
+        fprintf(stderr, "too little speech generated\n");
+        return 1;
+    }
+    if (t_first < 0.0) t_first = now_ms() - t0;
+    total += put_pcm(out, pcm, k);
+    const double t1 = now_ms();
+    fseek(out, 0, SEEK_SET);
+    wav_header(out, total);
+    fclose(out);
+    if (show_ids) {
+        printf("ids:");
+        for (int i = 0; i < n_gen; i++) printf(" %d", (int)ids[n + i]);
+        printf("\n");
+    }
+    fprintf(stderr, "{\"n_prompt\": %d, \"n_gen\": %d, \"samples\": %ld, \"audio_s\": %.3f, \"first_audio_ms\": %.3f, \"total_ms\": %.3f, \"realtime_factor\": %.2f}\n", n, n_gen,
+            total, (double)total / M_VOICE_RATE, t_first, t1 - t0, ((double)total / M_VOICE_RATE) / ((t1 - t0) / 1e3));
+    return 0;
+}
+#endif
+
 #ifdef LOGITS_DUMP
 static FILE *dump_file, *hidden_file;
 static float last_hidden[M_DIM];
@@ -731,6 +826,9 @@ int main(int argc, char **argv) {
     if (argc == 3 && argv[1][0] == '-' && (argv[1][1] == 't' || argv[1][1] == 'c') && !argv[1][2]) return run_cases(argv[2], argv[1][1] == 'c');
 #if defined(M_VOICE) && !defined(LOGITS_DUMP)
     if (argc == 4 && strcmp(argv[1], "-V") == 0) return run_voice(argv[2], argv[3]);
+#endif
+#if defined(M_VOICE) && defined(M_TOK_TTS_TEXT) && !defined(LOGITS_DUMP)
+    if (argc == 4 && (strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "-S") == 0)) return run_say(argv[2], argv[3], argv[1][1] == 'S');
 #endif
 #ifndef LOGITS_DUMP
     if (argc >= 3 && argv[1][0] == '-' && (argv[1][1] == 'p' || argv[1][1] == 'H') && !argv[1][2])

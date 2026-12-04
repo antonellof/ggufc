@@ -73,6 +73,9 @@ pub struct TokIr {
     pub eos: u32,
     /// Unknown token (soprano only, else 0).
     pub unk: u32,
+    /// Text to speech prompt markers ([TEXT], [START]) of a soprano vocabulary: the
+    /// prompt is EOS ([STOP]), TEXT, the text, START.
+    pub tts: Option<[u32; 2]>,
     pub chat: Chat,
     pub offsets: Vec<u32>,
     pub bytes: Vec<u8>,
@@ -251,6 +254,14 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         (true, Some(u)) if u < vocab => u,
         (true, _) => return Err("soprano tokenizer without a valid unknown token".into()),
     };
+    let tts = if raw {
+        let find = |name: &str| {
+            t.tokens.iter().position(|s| s == name).map(|i| i as u32).ok_or_else(|| format!("soprano tokenizer without the {name} token"))
+        };
+        Some([find("[TEXT]")?, find("[START]")?])
+    } else {
+        None
+    };
     let b2c = byte_to_char();
     let c2b: HashMap<char, u8> = b2c.iter().enumerate().map(|(b, c)| (*c, b as u8)).collect();
     let mut ids: HashMap<&str, u32> = HashMap::with_capacity(n);
@@ -382,7 +393,7 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         }
     }
 
-    Ok(TokIr { pre, vocab, eos, unk, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
+    Ok(TokIr { pre, vocab, eos, unk, tts, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
 }
 
 fn le(v: &[u32]) -> Vec<u8> {
@@ -518,7 +529,7 @@ mod tests {
         let mut t = t;
         t.tokens[7] = "cd".into();
         let x = build(&t).unwrap();
-        assert_eq!(x.unk, 0);
+        assert_eq!((x.unk, x.tts), (0, Some([1, 2])));
         assert_eq!((x.byte_token[b'a' as usize], x.byte_token[b' ' as usize], x.byte_token[b'c' as usize]), (5, 4, u32::MAX));
         assert_eq!(lookup(&x, 5, 6), Some((0, 8)));
         // raw text, not byte level: ' ' is stored as itself
