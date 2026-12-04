@@ -47,6 +47,27 @@ static void test_f32(int nb, int rows, int cols) {
     check("dot_f32", 1, 1, cols, fabs((double)k_dot_f32_generic(W, X, cols) - k_dot_f32_neon(W, X, cols)), mag);
 }
 
+static uint16_t WH[2048 * 1600];
+
+static void test_f16w(int nb, int rows, int cols) {
+    for (int i = 0; i < rows * cols; i++) WH[i] = k_f32_to_f16(frand());
+    for (int i = 0; i < nb * cols; i++) X[i] = frand();
+    k_matmul_f16_generic(O1, WH, X, nb, rows, cols, rows);
+    k_matmul_f16_neon(O2, WH, X, nb, rows, cols, rows);
+    for (int b = 0; b < nb; b++) {
+        for (int r = 0; r < rows; r++) {
+            double mag = 0, ref = 0;
+            for (int c = 0; c < cols; c++) {
+                const double t = (double)k_f16_to_f32(WH[r * cols + c]) * X[b * cols + c];
+                mag += fabs(t);
+                ref += t;
+            }
+            check("matmul_f16", nb, rows, cols, fabs((double)O1[b * rows + r] - O2[b * rows + r]), mag);
+            check("matmul_f16 vs double", nb, rows, cols, fabs(ref - O2[b * rows + r]), mag);
+        }
+    }
+}
+
 static void test_q8(int nb, int rows, int cols) {
     const int nblk = cols / 32;
     for (int i = 0; i < rows * cols; i++) WQ[i] = (int8_t)((int)(frand() * 127.0f));
@@ -296,7 +317,10 @@ int main(void) {
     for (unsigned a = 0; a < sizeof(nbs) / sizeof(nbs[0]); a++)
         for (unsigned r = 0; r < sizeof(f32_rows) / sizeof(f32_rows[0]); r++)
             for (unsigned c = 0; c < sizeof(f32_cols) / sizeof(f32_cols[0]); c++, cases++)
+            {
                 test_f32(nbs[a], f32_rows[r], f32_cols[c]);
+                test_f16w(nbs[a], f32_rows[r], f32_cols[c]);
+            }
     for (unsigned a = 0; a < sizeof(nbs) / sizeof(nbs[0]); a++)
         for (unsigned r = 0; r < sizeof(q8_rows) / sizeof(q8_rows[0]); r++)
             for (unsigned c = 0; c < sizeof(q8_cols) / sizeof(q8_cols[0]); c++, cases++) {

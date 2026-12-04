@@ -8,7 +8,7 @@ export GGUFC_PYTHON=${GGUFC_PYTHON:-$PWD/.venv/bin/python}
 MODELS=${MODELS:-$HOME/Dev/ggufc-ref/models}
 G=target/release/ggufc
 cargo build --release -q
-for m in "smollm2 smollm2-135m-instruct" "qwen2.5 qwen2.5-0.5b-instruct" "llama3.2 llama-3.2-1b-instruct"; do
+for m in "smollm2 smollm2-135m-instruct" "qwen2.5 qwen2.5-0.5b-instruct" "llama3.2 llama-3.2-1b-instruct" "qwen3asr qwen3-asr-0.6b"; do
     set -- $m
     case " ${ONLY:-$1} " in *" $1 "*) ;; *) continue ;; esac
     for w in ${WTYPES:-f32 ${QUANTS:-q8_0}}; do

@@ -21,6 +21,8 @@ const TOKENIZER_C: &str = include_str!("../../../runtime/tokenizer/bpe.c");
 const UNICODE_FLAGS_H: &str = include_str!("../../../runtime/tokenizer/unicode_flags.h");
 const VOICE_H: &str = include_str!("../../../runtime/voice/voice.h");
 const VOCOS_C: &str = include_str!("../../../runtime/voice/vocos.c");
+const HEAR_H: &str = include_str!("../../../runtime/hear/hear.h");
+const HEAR_C: &str = include_str!("../../../runtime/hear/hear.c");
 const SAY_C: &str = include_str!("../../../runtime/lib/say.c");
 
 /// C string literal; bytes outside printable ASCII as three digit octal escapes.
@@ -60,9 +62,9 @@ pub struct EmitInfo {
 }
 
 /// External symbols of a generated project (renamed by `EmitInfo::prefix`).
-const EXTERNAL: [&str; 18] = [
+const EXTERNAL: [&str; 19] = [
     "m_init", "m_eval", "m_eval_embd", "m_embed_dump", "m_hidden", "m_sample", "m_tokenize", "m_detokenize", "m_chat_prefix", "m_voice_init", "m_voice_push",
-    "m_voice_end", "m_worker", "m_weights", "m_weights_end", "m_weights_base", "m_logits_hook", "m_hidden_hook",
+    "m_voice_end", "m_hear_encode", "m_worker", "m_weights", "m_weights_end", "m_weights_base", "m_logits_hook", "m_hidden_hook",
 ];
 
 /// The image platform of a target profile: where the board's loader puts the image and
@@ -425,6 +427,9 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
     if let Some([text, start]) = tok.tts {
         let _ = writeln!(h, "#define M_TOK_TTS_TEXT {text}  /* text to speech prompt: EOS, TEXT, text, START */\n#define M_TOK_TTS_START {start}");
     }
+    if let Some([a, b]) = tok.audio {
+        let _ = writeln!(h, "#define M_TOK_AUDIO_START {a} /* audio input: START, the audio embeddings, END */\n#define M_TOK_AUDIO_END {b}");
+    }
     h += "/* Chat pieces for m_chat_prefix: role headers, end of turn, and the system turn the\n * template adds when a conversation has none (empty if it adds none). */\n";
     h += "#define M_ROLE_SYSTEM 0\n#define M_ROLE_USER 1\n#define M_ROLE_ASSISTANT 2\n#define M_ROLE_END 3\n#define M_ROLE_DEFAULT_SYSTEM 4\n";
     h += "/* 1: the template trims message content (leading and trailing whitespace); a caller\n * of m_tokenize for a message trims it first. The system pieces open with BOS when\n * the model adds one. */\n";
@@ -505,6 +510,44 @@ void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, 
         }
         let _ = writeln!(h, "#define V_EPS {:e}f", vh.eps);
         h += VOICE_H;
+    }
+    if let Some(a) = &k.hear {
+        let ah = &a.hp;
+        let [(f1, t1), (f2, t2), (f3, t3)] = a.conv_dims();
+        h += "\n/* Audio encoder: 16 kHz f32 PCM in, rows of M_DIM for m_eval_embd out (see m_hear_encode) */\n#define M_HEAR 1\n";
+        for (name, val) in [
+            ("M_HEAR_RATE", u64::from(ah.rate)),
+            ("M_HEAR_MAX_SAMPLES", u64::from(a.max_samples)),
+            ("M_HEAR_MAX_ROWS", u64::from(a.max_rows)),
+            ("H_MAX_SAMPLES", u64::from(a.max_samples)),
+            ("H_MAX_FRAMES", u64::from(a.max_frames)),
+            ("H_MEL", u64::from(ah.n_mel)),
+            ("H_NFFT", u64::from(ah.n_fft)),
+            ("H_NBIN", u64::from(ah.n_bin())),
+            ("H_HOP", u64::from(ah.hop)),
+            ("H_CHUNK", u64::from(ah.chunk)),
+            ("H_WIN", u64::from(ah.window)),
+            ("H_CH", u64::from(ah.ch)),
+            ("H_F1", u64::from(f1)),
+            ("H_T1", u64::from(t1)),
+            ("H_F2", u64::from(f2)),
+            ("H_T2", u64::from(t2)),
+            ("H_F3", u64::from(f3)),
+            ("H_T3", u64::from(t3)),
+            ("H_FEAT", u64::from(ah.feat())),
+            ("H_COL", a.col_floats()),
+            ("H_D", u64::from(ah.dim)),
+            ("H_FF", u64::from(ah.ff)),
+            ("H_NL", u64::from(ah.n_layer)),
+            ("H_NH", u64::from(ah.n_head)),
+            ("H_HD", u64::from(ah.dim / ah.n_head)),
+            ("H_OUT", u64::from(ah.n_out)),
+            ("H_WROWS", u64::from(a.win_rows)),
+        ] {
+            let _ = writeln!(h, "#define {name} {val}");
+        }
+        let _ = writeln!(h, "#define H_EPS {:e}f", ah.eps);
+        h += HEAR_H;
     }
     h += "\n#endif\n";
 
@@ -649,6 +692,44 @@ void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, 
         let _ = writeln!(c, "#define V_HANN {hn}UL\n#define V_COS {co}UL\n#define V_SIN {si}UL");
         let _ = writeln!(c, "typedef char m_voice_ram_is_exact[sizeof(m_voice) == {}UL ? 1 : -1];\n", v.state_bytes());
         c += VOCOS_C;
+    }
+    if let Some(a) = &k.hear {
+        c += "\n/* ---- audio encoder ---- */\n/* byte offsets of its weights and tables in weights.bin */\n";
+        let _ = writeln!(c, "#define H_MATMUL_F16 {}\n#define H_MATMUL_Q8 {}\n#define H_QUANT {}\n#define H_DOT {}", a.matmul_f16, a.matmul_q8, a.quantize, a.dot);
+        let mut done = std::collections::BTreeSet::new();
+        for w in &a.weights {
+            for (i, p) in w.planes.iter().enumerate() {
+                let suffix = match (w.planes.len(), i) {
+                    (1, _) => "",
+                    (_, 0) => "_Q",
+                    _ => "_D",
+                };
+                let name = format!("H_W_{}{suffix}", w.key.to_uppercase());
+                match w.layer {
+                    None => {
+                        let _ = writeln!(c, "#define {name} {}UL", p.offset.ok_or("emit: audio encoder weights not planned")?);
+                    }
+                    Some(_) if done.insert(name.clone()) => {
+                        let offs: Vec<String> = (0..a.hp.n_layer)
+                            .map(|l| {
+                                a.weights
+                                    .iter()
+                                    .find(|x| x.key == w.key && x.layer == Some(l))
+                                    .and_then(|x| x.planes[i].offset)
+                                    .map(|o| format!("{o}UL"))
+                                    .ok_or_else(|| format!("emit: audio encoder {} missing in layer {l}", w.key))
+                            })
+                            .collect::<Result<_, _>>()?;
+                        let _ = writeln!(c, "static const unsigned long {name}[H_NL] = {{{}}};", offs.join(", "));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let [hn, co, si, fb] = a.table_offsets.ok_or("emit: audio encoder tables not planned")?;
+        let _ = writeln!(c, "#define H_HANN {hn}UL\n#define H_COS {co}UL\n#define H_SIN {si}UL\n#define H_MELFB {fb}UL");
+        let _ = writeln!(c, "typedef char m_hear_ram_is_exact[sizeof(m_hear) == {}UL ? 1 : -1];\n", a.state_bytes());
+        c += HEAR_C;
     }
 
     let own_say = k.voice.is_some() && tok.tts.is_some();

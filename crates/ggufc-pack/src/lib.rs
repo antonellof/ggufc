@@ -163,6 +163,40 @@ fn pack_to(g: &Gguf, voice: Option<&Gguf>, k: &KernelIr, out: &mut impl Write) -
             pos += bytes.len() as u64;
         }
     }
+    if let Some(h) = &k.hear {
+        let hg = voice.ok_or("pack: the model has an audio encoder but no mmproj GGUF was given")?;
+        for w in &h.weights {
+            let t = hg.tensor(&w.src).map_err(|e| e.to_string())?;
+            let n: u64 = w.dims.iter().product();
+            // the position table: only the rows the encoder uses (its first rows)
+            let same = if w.key == "pos" { t.info.dims[0] == w.dims[0] && t.info.dims[1] >= w.dims[1] } else { t.info.dims == w.dims };
+            if t.info.ty != w.ty || !same {
+                return Err(format!("pack: audio encoder tensor '{}' changed since lowering", w.src));
+            }
+            for p in &w.planes {
+                pad(out, &mut pos, p.offset.ok_or("pack: audio encoder plane without offset")?)?;
+                let bytes: Vec<u8> = match (w.ty, p.plane) {
+                    (GgmlType::F32, Plane::F) => t.data[..(n * 4) as usize].to_vec(),
+                    (GgmlType::F16, Plane::B) => t.data.to_vec(),
+                    (GgmlType::Q8_0, Plane::Q) => t.blocks().flat_map(|b| b[2..34].iter().copied()).collect(),
+                    (GgmlType::Q8_0, Plane::D) => t.blocks().flat_map(|b| b[0..2].iter().copied()).collect(),
+                    (ty, plane) => return Err(format!("pack: no audio encoder layout for {ty} plane {plane:?}")),
+                };
+                if bytes.len() as u64 != p.bytes {
+                    return Err(format!("pack: '{}' plane {:?} is {} bytes, planned {}", w.src, p.plane, bytes.len(), p.bytes));
+                }
+                out.write_all(&bytes).map_err(|e| e.to_string())?;
+                pos += p.bytes;
+            }
+        }
+        let offs = h.table_offsets.ok_or("pack: run plan_weights first")?;
+        for (off, t) in offs.into_iter().zip([&h.hann, &h.cos, &h.sin, &h.mel_fb]) {
+            pad(out, &mut pos, off)?;
+            let bytes: Vec<u8> = t.iter().flat_map(|f| f.to_le_bytes()).collect();
+            out.write_all(&bytes).map_err(|e| e.to_string())?;
+            pos += bytes.len() as u64;
+        }
+    }
     pad(out, &mut pos, total)?;
     Ok(pos)
 }

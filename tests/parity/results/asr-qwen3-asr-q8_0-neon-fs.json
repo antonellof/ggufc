@@ -1,0 +1,326 @@
+{
+ "recordings": [
+  {
+   "name": "m00",
+   "rows": 227,
+   "rows_ggufc": 227,
+   "rows_llama": 227,
+   "snr_ggufc": 34.50122333057324,
+   "snr_llama": 34.65473970121127,
+   "ids_equal": true,
+   "n_gen": 86
+  },
+  {
+   "name": "s00",
+   "rows": 35,
+   "rows_ggufc": 35,
+   "rows_llama": 35,
+   "snr_ggufc": 35.367123522855685,
+   "snr_llama": 35.62415962049281,
+   "ids_equal": true,
+   "n_gen": 15
+  },
+  {
+   "name": "s01",
+   "rows": 34,
+   "rows_ggufc": 34,
+   "rows_llama": 34,
+   "snr_ggufc": 34.809432715594994,
+   "snr_llama": 35.2008126803532,
+   "ids_equal": true,
+   "n_gen": 14
+  },
+  {
+   "name": "s02",
+   "rows": 32,
+   "rows_ggufc": 32,
+   "rows_llama": 32,
+   "snr_ggufc": 35.70488253181348,
+   "snr_llama": 35.83157678385295,
+   "ids_equal": true,
+   "n_gen": 13
+  },
+  {
+   "name": "s03",
+   "rows": 46,
+   "rows_ggufc": 46,
+   "rows_llama": 46,
+   "snr_ggufc": 31.23673219354217,
+   "snr_llama": 35.1880303747614,
+   "ids_equal": true,
+   "n_gen": 19
+  },
+  {
+   "name": "s04",
+   "rows": 37,
+   "rows_ggufc": 37,
+   "rows_llama": 37,
+   "snr_ggufc": 34.93248156702513,
+   "snr_llama": 35.823340788877445,
+   "ids_equal": true,
+   "n_gen": 21
+  },
+  {
+   "name": "s05",
+   "rows": 41,
+   "rows_ggufc": 41,
+   "rows_llama": 41,
+   "snr_ggufc": 34.8752750708898,
+   "snr_llama": 34.598083697054555,
+   "ids_equal": true,
+   "n_gen": 18
+  },
+  {
+   "name": "s06",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 35.45190456045925,
+   "snr_llama": 35.33646423013438,
+   "ids_equal": true,
+   "n_gen": 14
+  },
+  {
+   "name": "s07",
+   "rows": 54,
+   "rows_ggufc": 54,
+   "rows_llama": 54,
+   "snr_ggufc": 35.23210401135974,
+   "snr_llama": 35.39093792220089,
+   "ids_equal": true,
+   "n_gen": 24
+  },
+  {
+   "name": "s08",
+   "rows": 26,
+   "rows_ggufc": 26,
+   "rows_llama": 26,
+   "snr_ggufc": 35.38904744510246,
+   "snr_llama": 35.16336693422309,
+   "ids_equal": true,
+   "n_gen": 11
+  },
+  {
+   "name": "s09",
+   "rows": 28,
+   "rows_ggufc": 28,
+   "rows_llama": 28,
+   "snr_ggufc": 34.377005966378974,
+   "snr_llama": 34.480389790048925,
+   "ids_equal": true,
+   "n_gen": 11
+  },
+  {
+   "name": "s10",
+   "rows": 39,
+   "rows_ggufc": 39,
+   "rows_llama": 39,
+   "snr_ggufc": 33.8476194511092,
+   "snr_llama": 34.69881081847514,
+   "ids_equal": true,
+   "n_gen": 17
+  },
+  {
+   "name": "s11",
+   "rows": 28,
+   "rows_ggufc": 28,
+   "rows_llama": 28,
+   "snr_ggufc": 34.448454304809935,
+   "snr_llama": 29.789190800564597,
+   "ids_equal": true,
+   "n_gen": 14
+  },
+  {
+   "name": "s12",
+   "rows": 34,
+   "rows_ggufc": 34,
+   "rows_llama": 34,
+   "snr_ggufc": 35.0646514183098,
+   "snr_llama": 34.58448363431055,
+   "ids_equal": true,
+   "n_gen": 13
+  },
+  {
+   "name": "s13",
+   "rows": 39,
+   "rows_ggufc": 39,
+   "rows_llama": 39,
+   "snr_ggufc": 34.87595135938563,
+   "snr_llama": 35.038896799719424,
+   "ids_equal": true,
+   "n_gen": 19
+  },
+  {
+   "name": "s14",
+   "rows": 20,
+   "rows_ggufc": 20,
+   "rows_llama": 20,
+   "snr_ggufc": 34.21599524490725,
+   "snr_llama": 33.13217872141309,
+   "ids_equal": true,
+   "n_gen": 12
+  },
+  {
+   "name": "s15",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 35.12173317111171,
+   "snr_llama": 34.89205268368131,
+   "ids_equal": true,
+   "n_gen": 11
+  },
+  {
+   "name": "s16",
+   "rows": 35,
+   "rows_ggufc": 35,
+   "rows_llama": 35,
+   "snr_ggufc": 35.3393386467413,
+   "snr_llama": 34.72425461347107,
+   "ids_equal": true,
+   "n_gen": 15
+  },
+  {
+   "name": "s17",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 18.831796091308192,
+   "snr_llama": 19.66332772029514,
+   "ids_equal": true,
+   "n_gen": 15
+  },
+  {
+   "name": "s18",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 32.42251562495568,
+   "snr_llama": 34.829174589008375,
+   "ids_equal": true,
+   "n_gen": 13
+  },
+  {
+   "name": "s19",
+   "rows": 31,
+   "rows_ggufc": 31,
+   "rows_llama": 31,
+   "snr_ggufc": 34.824487391399515,
+   "snr_llama": 34.84784480615216,
+   "ids_equal": true,
+   "n_gen": 13
+  },
+  {
+   "name": "s20",
+   "rows": 43,
+   "rows_ggufc": 43,
+   "rows_llama": 43,
+   "snr_ggufc": 34.70297470316757,
+   "snr_llama": 35.227706824696014,
+   "ids_equal": true,
+   "n_gen": 15
+  },
+  {
+   "name": "s21",
+   "rows": 30,
+   "rows_ggufc": 30,
+   "rows_llama": 30,
+   "snr_ggufc": 35.2860432902082,
+   "snr_llama": 35.16073233987183,
+   "ids_equal": true,
+   "n_gen": 12
+  },
+  {
+   "name": "s22",
+   "rows": 34,
+   "rows_ggufc": 34,
+   "rows_llama": 34,
+   "snr_ggufc": 28.235169963931007,
+   "snr_llama": 26.478649360532604,
+   "ids_equal": true,
+   "n_gen": 14
+  },
+  {
+   "name": "s23",
+   "rows": 31,
+   "rows_ggufc": 31,
+   "rows_llama": 31,
+   "snr_ggufc": 35.05395761862563,
+   "snr_llama": 35.36368992020034,
+   "ids_equal": true,
+   "n_gen": 16
+  },
+  {
+   "name": "s24",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 35.651539731903796,
+   "snr_llama": 35.819178855793304,
+   "ids_equal": true,
+   "n_gen": 15
+  },
+  {
+   "name": "s25",
+   "rows": 32,
+   "rows_ggufc": 32,
+   "rows_llama": 32,
+   "snr_ggufc": 35.07155228011569,
+   "snr_llama": 35.23940431447058,
+   "ids_equal": true,
+   "n_gen": 15
+  },
+  {
+   "name": "s26",
+   "rows": 31,
+   "rows_ggufc": 31,
+   "rows_llama": 31,
+   "snr_ggufc": 35.06128722704822,
+   "snr_llama": 34.463364712049575,
+   "ids_equal": true,
+   "n_gen": 13
+  },
+  {
+   "name": "s27",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 35.333708784872215,
+   "snr_llama": 35.67043461754715,
+   "ids_equal": true,
+   "n_gen": 15
+  },
+  {
+   "name": "s28",
+   "rows": 29,
+   "rows_ggufc": 29,
+   "rows_llama": 29,
+   "snr_ggufc": 31.781791445242163,
+   "snr_llama": 29.7850037499837,
+   "ids_equal": true,
+   "n_gen": 14
+  },
+  {
+   "name": "s29",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 34.580176328230415,
+   "snr_llama": 32.96763564820155,
+   "ids_equal": true,
+   "n_gen": 14
+  },
+  {
+   "name": "s30",
+   "rows": 33,
+   "rows_ggufc": 33,
+   "rows_llama": 33,
+   "snr_ggufc": 31.51352021155027,
+   "snr_llama": 34.25938057058684,
+   "ids_equal": true,
+   "n_gen": 15
+  }
+ ],
+ "wilcoxon_p": 0.3389997167978436,
+ "pass": true
+}

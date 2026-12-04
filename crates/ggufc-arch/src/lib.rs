@@ -284,9 +284,111 @@ pub fn build_voice(g: &Gguf) -> Result<ggufc_ir::voc::VocModel, String> {
     Ok(ggufc_ir::voc::VocModel { hp, weights })
 }
 
+/// What an mmproj GGUF holds: "voice" (a speech decoder, clip.gen.audio.*) or "hear"
+/// (an audio encoder, clip.audio.*). Anything else is an error.
+pub fn mmproj_kind(g: &Gguf) -> Result<&'static str, String> {
+    let arch = g.architecture().map_err(|e| e.to_string())?;
+    if arch != "clip" {
+        return Err(format!("mmproj: general.architecture is '{arch}', expected 'clip'"));
+    }
+    if g.get("clip.gen.audio.projector_type").is_some() {
+        Ok("voice")
+    } else if g.get("clip.audio.projector_type").is_some() {
+        Ok("hear")
+    } else {
+        Err("mmproj: neither a speech decoder (clip.gen.audio.*) nor an audio encoder (clip.audio.*)".into())
+    }
+}
+
+/// Audio encoder of a speech recognizer from its mmproj GGUF (projector type qwen3a).
+/// The front end constants are llama.cpp's for this projector (they are not in the file).
+pub fn build_hear(g: &Gguf) -> Result<ggufc_ir::hear::HearModel, String> {
+    let pre = "clip.audio.";
+    let ty = g.get_str(&format!("{pre}projector_type")).map_err(|e| format!("audio encoder: {e}"))?;
+    if ty != "qwen3a" {
+        return Err(format!("audio encoder: projector type '{ty}' is not supported (supported: qwen3a)"));
+    }
+    let u = |k: &str| g.get_u32(&format!("{pre}{k}")).map_err(|e| format!("audio encoder: {e}"));
+    let c1 = g.tensor_info("a.conv2d.1.weight").ok_or("audio encoder: tensor 'a.conv2d.1.weight' is missing")?;
+    let hp = ggufc_ir::hear::HearHp {
+        n_mel: u("num_mel_bins")?,
+        dim: u("embedding_length")?,
+        ff: u("feed_forward_length")?,
+        n_layer: u("block_count")?,
+        n_head: u("attention.head_count")?,
+        eps: g.get_f32(&format!("{pre}attention.layer_norm_epsilon")).map_err(|e| e.to_string())?,
+        n_out: u("projection_dim")?,
+        ch: *c1.dims.get(3).ok_or("audio encoder: a.conv2d.1.weight is not 4D")? as u32,
+        n_fft: 400,
+        hop: 160,
+        rate: 16000,
+        chunk: 100,
+        window: 800,
+    };
+    let mut names: Vec<(&str, Option<u32>, String)> = vec![
+        ("pos", None, "a.position_embd.weight".into()),
+        ("conv_out", None, "a.conv_out.weight".into()),
+        ("post_ln", None, "a.post_ln.weight".into()),
+        ("post_ln_b", None, "a.post_ln.bias".into()),
+        ("mm1", None, "mm.a.mlp.1.weight".into()),
+        ("mm1_b", None, "mm.a.mlp.1.bias".into()),
+        ("mm2", None, "mm.a.mlp.2.weight".into()),
+        ("mm2_b", None, "mm.a.mlp.2.bias".into()),
+    ];
+    for (i, k, kb) in [(1, "c1", "c1_b"), (2, "c2", "c2_b"), (3, "c3", "c3_b")] {
+        names.push((k, None, format!("a.conv2d.{i}.weight")));
+        names.push((kb, None, format!("a.conv2d.{i}.bias")));
+    }
+    for l in 0..hp.n_layer {
+        for (k, t) in [
+            ("ln1", "ln1.weight"),
+            ("ln1_b", "ln1.bias"),
+            ("q", "attn_q.weight"),
+            ("q_b", "attn_q.bias"),
+            ("k", "attn_k.weight"),
+            ("k_b", "attn_k.bias"),
+            ("v", "attn_v.weight"),
+            ("v_b", "attn_v.bias"),
+            ("o", "attn_out.weight"),
+            ("o_b", "attn_out.bias"),
+            ("ln2", "ln2.weight"),
+            ("ln2_b", "ln2.bias"),
+            ("up", "ffn_up.weight"),
+            ("up_b", "ffn_up.bias"),
+            ("down", "ffn_down.weight"),
+            ("down_b", "ffn_down.bias"),
+        ] {
+            names.push((k, Some(l), format!("a.blk.{l}.{t}")));
+        }
+    }
+    for t in g.tensors() {
+        if !names.iter().any(|(_, _, n)| *n == t.name) {
+            return Err(format!("audio encoder: unknown tensor '{}'", t.name));
+        }
+    }
+    let weights = names
+        .into_iter()
+        .map(|(k, l, src)| {
+            let t = g.tensor_info(&src).ok_or_else(|| format!("audio encoder: tensor '{src}' is missing"))?;
+            Ok(Weight { key: k.into(), layer: l, src, ty: t.ty, dims: t.dims.clone() })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ggufc_ir::hear::HearModel { hp, weights })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen3_asr_encoder_builds_and_checks() {
+        let Some(g) = real("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf") else { return eprintln!("skipped: model not found") };
+        assert_eq!(mmproj_kind(&g).unwrap(), "hear");
+        let m = ggufc_ir::hear::check(build_hear(&g).unwrap(), 1024).unwrap();
+        assert_eq!((m.hp.dim, m.hp.ff, m.hp.n_layer, m.hp.n_head, m.hp.ch, m.hp.n_out), (896, 3584, 18, 14, 480, 1024));
+        assert_eq!(m.weights.len(), 14 + 18 * 16);
+        assert!(build_voice(&g).is_err());
+    }
 
     fn real(name: &str) -> Option<Gguf> {
         let p = format!("{}/Dev/ggufc-ref/models/{name}", std::env::var("HOME").unwrap_or_default());

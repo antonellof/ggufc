@@ -17,5 +17,6 @@ float nearbyintf(float x);
 float sinf(float x);
 float cosf(float x);
 float erff(float x);
+float log10f(float x);
 
 #endif

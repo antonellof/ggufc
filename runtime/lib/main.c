@@ -892,6 +892,185 @@ static int check_hidden(int rc) {
 }
 #endif
 
+#if defined(M_HEAR) && !defined(LOGITS_DUMP)
+static float hear_pcm[M_HEAR_MAX_SAMPLES], hear_embd[(long)M_HEAR_MAX_ROWS * M_DIM];
+static m_hear hear_state;
+
+static uint32_t get_le(const unsigned char *p, int n) {
+    uint32_t v = 0;
+    for (int i = n - 1; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
+}
+
+/* Reads mono 16 kHz audio: a WAV file (16-bit PCM or 32-bit float) or raw float32
+ * samples (any other name). Returns the sample count, or -1 with a message. */
+static int read_audio(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "cannot open %s\n", path);
+        return -1;
+    }
+    unsigned char hd[12];
+    const size_t l = strlen(path);
+    const int wav = l > 4 && strcmp(path + l - 4, ".wav") == 0;
+    int n = 0;
+    if (!wav) {
+        n = (int)fread(hear_pcm, sizeof(float), M_HEAR_MAX_SAMPLES, f);
+    } else if (fread(hd, 1, 12, f) == 12 && memcmp(hd, "RIFF", 4) == 0 && memcmp(hd + 8, "WAVE", 4) == 0) {
+        unsigned fmt = 0, ch = 0, rate = 0, bits = 0;
+        unsigned char c[8];
+        while (fread(c, 1, 8, f) == 8) {
+            const uint32_t len = get_le(c + 4, 4);
+            if (memcmp(c, "fmt ", 4) == 0) {
+                unsigned char b[16];
+                if (len < 16 || fread(b, 1, 16, f) != 16) break;
+                fmt = get_le(b, 2), ch = get_le(b + 2, 2), rate = get_le(b + 4, 4), bits = get_le(b + 14, 2);
+                fseek(f, (long)(len - 16 + (len & 1)), SEEK_CUR);
+            } else if (memcmp(c, "data", 4) == 0) {
+                if (ch != 1 || rate != M_HEAR_RATE || !((fmt == 1 && bits == 16) || (fmt == 3 && bits == 32))) {
+                    fprintf(stderr, "%s: need mono %d Hz 16-bit PCM or float WAV (e.g. ffmpeg -i in -ar %d -ac 1 out.wav)\n", path, M_HEAR_RATE, M_HEAR_RATE);
+                    fclose(f);
+                    return -1;
+                }
+                for (uint32_t i = 0; i < len / (bits / 8) && n < M_HEAR_MAX_SAMPLES; i++) {
+                    unsigned char b[4];
+                    if (fread(b, 1, bits / 8, f) != bits / 8) break;
+                    if (bits == 16) {
+                        hear_pcm[n++] = (float)(int16_t)get_le(b, 2) / 32768.0f;
+                    } else {
+                        const uint32_t u = get_le(b, 4);
+                        memcpy(&hear_pcm[n++], &u, 4);
+                    }
+                }
+                break;
+            } else {
+                fseek(f, (long)(len + (len & 1)), SEEK_CUR);
+            }
+        }
+    }
+    fclose(f);
+    if (n <= 0) {
+        fprintf(stderr, "%s: no audio\n", path);
+        return -1;
+    }
+    if (n == M_HEAR_MAX_SAMPLES) fprintf(stderr, "%s: only the first %d s are used\n", path, M_HEAR_MAX_SAMPLES / M_HEAR_RATE);
+    return n;
+}
+
+/* -A audio out.embd: the audio embeddings (float32 rows of M_DIM) */
+static int run_hear_dump(const char *in, const char *out) {
+    const int n = read_audio(in);
+    if (n < 0) return 1;
+    const double t0 = now_ms();
+    const int rows = m_hear_encode(&hear_state, hear_pcm, n, hear_embd);
+    const double t1 = now_ms();
+    FILE *f = fopen(out, "wb");
+    if (rows < 0 || !f || fwrite(hear_embd, sizeof(float) * M_DIM, (size_t)rows, f) != (size_t)rows) {
+        fprintf(stderr, "m_hear_encode failed (%d)\n", rows);
+        return 1;
+    }
+    fclose(f);
+    fprintf(stderr, "%d samples -> %d rows in %.1f ms\n", n, rows, t1 - t0);
+    return 0;
+}
+
+/* -a audio [n_gen]: speech to text. The prompt is the recognizer's: an empty system
+ * turn, a user turn holding only the audio, then the assistant turn, whose text
+ * ("language <name><asr_text><transcript>") is printed from the transcript on. */
+static int run_transcribe(const char *in, int n_gen, int show) {
+    static float logits[M_VOCAB];
+    static char text[1 << 16];
+    const int n = read_audio(in);
+    if (n < 0) return 1;
+    const double t0 = now_ms();
+    const int rows = m_hear_encode(&hear_state, hear_pcm, n, hear_embd);
+    const double t1 = now_ms();
+    int32_t p[64];
+    int np = 0;
+    np += m_chat_prefix(M_ROLE_SYSTEM, p + np, 64 - np);
+    np += m_chat_prefix(M_ROLE_END, p + np, 64 - np);
+    np += m_chat_prefix(M_ROLE_USER, p + np, 64 - np);
+    p[np++] = M_TOK_AUDIO_START;
+    m_init(&ctx);
+    if (rows < 0 || m_eval(&ctx, p, np, NULL) != 0 || m_eval_embd(&ctx, hear_embd, rows, NULL) != 0) {
+        fprintf(stderr, "speech input failed (%d rows)\n", rows);
+        return 1;
+    }
+    np = 0;
+    p[np++] = M_TOK_AUDIO_END;
+    np += m_chat_prefix(M_ROLE_END, p + np, 64 - np);
+    np += m_chat_prefix(M_ROLE_ASSISTANT, p + np, 64 - np);
+    if (m_eval(&ctx, p, np, logits) != 0) return 1;
+    const double t2 = now_ms();
+    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    uint32_t rng = 1;
+    int len = 0, ng = 0;
+    for (; ng < n_gen; ng++) {
+        int32_t tok = m_sample(logits, &greedy, &rng);
+        if (show) printf(ng ? " %d" : "%d", tok);
+        if (tok == M_TOK_EOT || tok == M_TOK_EOS) break;
+        const int k = m_detokenize(tok, text + len, (int)sizeof text - 1 - len);
+        if (k > 0) len += k;
+        if (ctx.pos >= M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) break;
+    }
+    text[len] = 0;
+    const char *t = strstr(text, "<asr_text>");
+    if (show) printf("\n");
+    printf("%s\n", t ? t + 10 : text);
+    fprintf(stderr, "{\"audio_s\": %.2f, \"rows\": %d, \"encode_ms\": %.1f, \"prefill_ms\": %.1f, \"decode_ms\": %.1f, \"n_gen\": %d}\n",
+            (double)n / M_HEAR_RATE, rows, t1 - t0, t2 - t1, now_ms() - t2, ng);
+    return 0;
+}
+#endif
+
+#ifndef LOGITS_DUMP
+/* -e ids-file embd-file n_gen: the ids file holds prompt token ids, -1 where the next
+ * row of the embeddings file (float32, M_DIM per row) goes in; evaluates the prompt
+ * with m_eval and m_eval_embd, then prints greedy ids up to the end of turn. */
+static int run_embd(const char *ids_path, const char *embd_path, int n_gen) {
+    static float e[(long)M_CTX * M_DIM], logits[M_VOCAB];
+    const int n = read_ids(ids_path);
+    FILE *f = fopen(embd_path, "rb");
+    if (!f) {
+        fprintf(stderr, "cannot open %s\n", embd_path);
+        return 1;
+    }
+    const long rows = (long)fread(e, sizeof(float) * M_DIM, M_CTX, f);
+    fclose(f);
+    m_init(&ctx);
+    long used = 0;
+    for (int i = 0; i < n;) {
+        int j = i;
+        while (j < n && (ids[j] < 0) == (ids[i] < 0)) j++;
+        int rc;
+        if (ids[i] < 0) {
+            if (used + (j - i) > rows) {
+                fprintf(stderr, "the ids file needs more embedding rows than %ld\n", rows);
+                return 1;
+            }
+            rc = m_eval_embd(&ctx, e + used * M_DIM, j - i, logits);
+            used += j - i;
+        } else {
+            rc = m_eval(&ctx, ids + i, j - i, logits);
+        }
+        if (rc != 0) {
+            fprintf(stderr, "eval error %d\n", rc);
+            return 1;
+        }
+        i = j;
+    }
+    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    uint32_t rng = 1;
+    for (int i = 0; i < n_gen; i++) {
+        int32_t tok = m_sample(logits, &greedy, &rng);
+        printf(i ? " %d" : "%d", tok);
+        if (tok == M_TOK_EOT || tok == M_TOK_EOS || ctx.pos >= M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) break;
+    }
+    printf("\n");
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
 #ifdef M_WEIGHTS_EXTERNAL
     map_weights(argv[0]);
@@ -906,6 +1085,11 @@ int main(int argc, char **argv) {
     if (argc == 4 && (strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "-S") == 0)) return run_say(argv[2], argv[3], argv[1][1] == 'S');
 #endif
 #ifndef LOGITS_DUMP
+    if (argc == 5 && strcmp(argv[1], "-e") == 0) return run_embd(argv[2], argv[3], atoi(argv[4]));
+#ifdef M_HEAR
+    if (argc == 4 && strcmp(argv[1], "-A") == 0) return run_hear_dump(argv[2], argv[3]);
+    if (argc >= 3 && (strcmp(argv[1], "-a") == 0 || strcmp(argv[1], "-ai") == 0)) return run_transcribe(argv[2], argc > 3 ? atoi(argv[3]) : 512, argv[1][2] == 'i');
+#endif
     if (argc >= 3 && argv[1][0] == '-' && (argv[1][1] == 'p' || argv[1][1] == 'H') && !argv[1][2])
         return run_chat(argv[2], argc > 3 ? atoi(argv[3]) : 256, argv[1][1] == 'H');
     if (argc >= 2 && argv[1][0] == '-' && (argv[1][1] == 'i' || argv[1][1] == 'I') && !argv[1][2])

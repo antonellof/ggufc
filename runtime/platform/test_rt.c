@@ -2,7 +2,8 @@
  * every float in [1, 4) (all mantissas, both exponent parities) plus a sweep over
  * all exponents and subnormals; expf within 2 ulp over [-103, 88]; sinf and cosf
  * within 1 ulp over [-2^16, 2^16] (absolute 2^-24 near their zeros); erff within
- * 1 ulp (absolute 2^-24 near 0) over [-6, 6]. */
+ * 1 ulp (absolute 2^-24 near 0) over [-6, 6]; log10f within 1 ulp (absolute 2^-24
+ * near 1) on a sweep over every exponent, subnormals included. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +14,7 @@ float m_rt_expf(float);
 float m_rt_sinf(float);
 float m_rt_cosf(float);
 float m_rt_erff(float);
+float m_rt_log10f(float);
 float m_rt_nearbyintf(float);
 float m_rt_fabsf(float);
 size_t m_rt_strlen(const char *);
@@ -58,8 +60,15 @@ int main(void) {
         const double e = fabs(r - (double)m_rt_erff(x)) / ulp - 0.5;
         if (e > ew) ew = e;
     }
-    printf("sinf, cosf: %ld values, max error %.2f ulp beyond rounding; erff: %.2f\n", nt, tw, ew);
-    const int trig = tw <= 1.0 && ew <= 1.0 && m_rt_sinf(0.0f) == 0.0f && m_rt_cosf(0.0f) == 1.0f && m_rt_erff(0.0f) == 0.0f &&
+    double lw = 0;
+    for (uint32_t u = 1; u < 0x7f800000u; u += 997) {
+        const double r = log10((double)f(u)), ulp = fabs(r) < 0.5 ? 5.9604644775390625e-8 : ldexp(1.0, ilogb((float)r) - 23);
+        const double e = fabs(r - (double)m_rt_log10f(f(u))) / ulp - 0.5;
+        if (e > lw) lw = e;
+    }
+    printf("sinf, cosf: %ld values, max error %.2f ulp beyond rounding; erff: %.2f; log10f: %.2f\n", nt, tw, ew, lw);
+    const int trig = tw <= 1.0 && ew <= 1.0 && lw <= 1.0 && m_rt_log10f(1.0f) == 0.0f && m_rt_log10f(1000.0f) == 3.0f &&
+                     isinf(m_rt_log10f(0.0f)) && isnan(m_rt_log10f(-1.0f)) && m_rt_sinf(0.0f) == 0.0f && m_rt_cosf(0.0f) == 1.0f && m_rt_erff(0.0f) == 0.0f &&
                      m_rt_erff(10.0f) == 1.0f && m_rt_erff(-10.0f) == -1.0f && isnan(m_rt_sinf(NAN)) && isnan(m_rt_erff(NAN));
     const int sl = m_rt_strlen("") == 0 && m_rt_strlen("abc") == 3 && m_rt_strlen("\xc3\xa9\n") == 3;
     printf("strlen: %s\n", sl ? "ok" : "wrong");

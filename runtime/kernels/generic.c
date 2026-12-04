@@ -170,6 +170,19 @@ static inline void k_matmul_f32_generic(float *out, const float *w, const float 
     }
 }
 
+/* As k_matmul_f32_generic with fp16 weights (widened exactly to f32). */
+static inline void k_matmul_f16_generic(float *out, const uint16_t *w, const float *x, int nb, int rows, int cols, int ostride) {
+    for (int r = 0; r < rows; r++) {
+        const uint16_t *wr = w + (long)r * cols;
+        for (int b = 0; b < nb; b++) {
+            const float *xb = x + (long)b * cols;
+            float s = 0.0f;
+            for (int c = 0; c < cols; c++) s += k_f16_to_f32(wr[c]) * xb[c];
+            out[(long)b * ostride + r] = s;
+        }
+    }
+}
+
 /* ---- Q8_0 ---- */
 
 /* Quantize n floats (n multiple of 32) to Q8_0 blocks. Rounds half to even

@@ -76,6 +76,9 @@ pub struct TokIr {
     /// Text to speech prompt markers ([TEXT], [START]) of a soprano vocabulary: the
     /// prompt is EOS ([STOP]), TEXT, the text, START.
     pub tts: Option<[u32; 2]>,
+    /// Audio input markers (<|audio_start|>, <|audio_end|>) of a speech recognizer's
+    /// vocabulary: the audio embeddings go between them.
+    pub audio: Option<[u32; 2]>,
     pub chat: Chat,
     pub offsets: Vec<u32>,
     pub bytes: Vec<u8>,
@@ -395,7 +398,11 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         }
     }
 
-    Ok(TokIr { pre, vocab, eos, unk, tts, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
+    let audio = match (ids.get("<|audio_start|>"), ids.get("<|audio_end|>")) {
+        (Some(&a), Some(&b)) => Some([a, b]),
+        _ => None,
+    };
+    Ok(TokIr { pre, vocab, eos, unk, tts, audio, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
 }
 
 fn le(v: &[u32]) -> Vec<u8> {

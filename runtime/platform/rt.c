@@ -244,6 +244,38 @@ static double m_exp_d(double x) {
     return p * s.d;
 }
 
+/* log10: x = m 2^e with m in [sqrt(1/2), sqrt(2)), ln m = 2 atanh(t), t = (m - 1) / (m + 1),
+ * by its series (|t| < 0.172: 30 terms reach double precision), then
+ * (ln m + e ln 2) / ln 10 in double, rounded once. */
+float log10f(float x) {
+    if (x != x || x < 0.0f) return (x - x) / (x - x); /* NaN */
+    if (x == 0.0f) return -1.0f / 0.0f;
+    if (x > 3.4028234663852886e38f) return x;          /* +inf */
+    union {
+        float f;
+        unsigned int u;
+    } v = {x};
+    int e = 0;
+    if ((v.u >> 23) == 0) { /* subnormal: scale by 2^32 */
+        v.f = x * 4294967296.0f;
+        e = -32;
+    }
+    e += (int)(v.u >> 23) - 127;
+    v.u = (v.u & 0x7fffffu) | 0x3f800000u; /* m in [1, 2) */
+    double m = (double)v.f;
+    if (m > 1.4142135623730951) {
+        m *= 0.5;
+        e++;
+    }
+    const double t = (m - 1.0) / (m + 1.0), t2 = t * t;
+    double term = t, sum = 0.0;
+    for (int k = 1; k < 60; k += 2) {
+        sum += term / k;
+        term *= t2;
+    }
+    return (float)((2.0 * sum + e * 0.6931471805599453) * 0.43429448190325176);
+}
+
 /* erf: Taylor series for |x| < 2; for 2 <= |x| < 4, 1 - erfc with erfc's continued
  * fraction exp(-x^2) / sqrt(pi) / (x + (1/2) / (x + 1 / (x + (3/2) / (x + ...))))
  * evaluated from the bottom; 1 beyond (erfc(4) is below half an ulp of 1). */

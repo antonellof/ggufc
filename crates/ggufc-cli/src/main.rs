@@ -15,11 +15,14 @@ use target::Target;
 const USAGE: &str = "usage:
   ggufc inspect <model.gguf> [--all-keys | --tensors-tsv]
   ggufc convert <model.gguf> --target <profile.toml> --ctx <n> -o <dir> [--cores <n>] [--dump-ir <pass>]
-                [--mmproj <decoder.gguf> [--voice-chunk <rows>]]
+                [--mmproj <decoder.gguf> [--voice-chunk <rows>]] [--mmproj <encoder.gguf> [--hear-max-s <s>]]
                 [--voice <tts.gguf> --mmproj <decoder.gguf> [--voice-ctx <n>]]
       --mmproj adds the speech decoder of a TTS model (Soprano's mmproj GGUF):
       m_voice_* turns the model's hidden states into PCM; --voice-chunk <rows>
       (default 32, a multiple of 4) trades first-audio latency for speed
+      or the audio encoder of a speech recognizer (Qwen3-ASR's mmproj GGUF): m_hear_encode
+      turns 16 kHz PCM into embeddings for m_eval_embd; --hear-max-s <s> (default 30)
+      bounds the input
       --voice adds a TTS model next to the chat model (in <dir>/voice, names tts_*):
       the demo speaks with /say and /voice
       --cores overrides the profile's cores (matmuls split over n cores)
@@ -205,7 +208,7 @@ fn opts(args: &[String], with_value: &[&str], bools: &[&str]) -> Result<(Vec<Str
 /// Converts one model; returns the bytes it needs in RAM next to another model (weights,
 /// context, decoder state and the say.c statics), for a chat + voice image.
 fn convert(args: &[String]) -> Result<u64, String> {
-    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix"], &[])?;
+    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix", "--hear-max-s"], &[])?;
     let [gguf_path] = pos.as_slice() else { return Err(format!("convert takes one GGUF file\n{USAGE}")) };
     let tpath = o.get("--target").ok_or("convert needs --target")?;
     let ctx: u32 = o.get("--ctx").ok_or("convert needs --ctx")?.parse().map_err(|_| "--ctx must be a positive integer")?;
@@ -268,7 +271,21 @@ fn convert(args: &[String]) -> Result<u64, String> {
         Some(p) => Some(Gguf::open(p).map_err(|e| format!("{p}: {e}"))?),
         None => None,
     };
-    if let Some(vg) = &voice_g {
+    let hear_g = voice_g.as_ref().map(ggufc_arch::mmproj_kind).transpose()? == Some("hear");
+    if let (Some(hg), true) = (&voice_g, hear_g) {
+        let hm = ggufc_ir::hear::check(ggufc_arch::build_hear(hg)?, k.hp.dim)?;
+        let secs: u32 = match o.get("--hear-max-s") {
+            Some(c) => c.parse().map_err(|_| format!("--hear-max-s {c}: not a number"))?,
+            None => HEAR_MAX_S,
+        };
+        let rate = hm.hp.rate;
+        let h = ggufc_ir::hear::lower(hm, tgt.isa, secs.checked_mul(rate).ok_or("--hear-max-s: too long")?)?;
+        if dump == Some("hear") {
+            print!("{}", h.dump());
+            return Ok(0);
+        }
+        k = kernel::add_hear(k, h)?;
+    } else if let Some(vg) = &voice_g {
         let vm = ggufc_ir::voc::check(ggufc_arch::build_voice(vg)?, k.hp.dim)?;
         let chunk = match o.get("--voice-chunk") {
             Some(c) => c.parse().map_err(|_| format!("--voice-chunk {c}: not a number"))?,
@@ -362,6 +379,9 @@ fn convert(args: &[String]) -> Result<u64, String> {
     if let Some(v) = &k.voice {
         println!("  voice   sizeof(m_voice) {} ({} Hz, chunk {} rows: first audio after {} frames)", mib(v.state_bytes()), v.hp.rate, v.chunk, v.chunk / v.hp.upscale);
     }
+    if let Some(h) = &k.hear {
+        println!("  hear    sizeof(m_hear) {} ({} Hz, up to {} samples: {} rows for m_eval_embd)", mib(h.state_bytes()), h.hp.rate, h.max_samples, h.max_rows);
+    }
     println!("  weights {} bytes ({}) in .rodata, crc32 {crc:08x}", n, mib(n));
     println!("  kernels {}", k.kernels_used().into_iter().collect::<Vec<_>>().join(" "));
     Ok(k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + 4 * (u64::from(ctx) + u64::from(k.hp.vocab) + u64::from(k.hp.dim)))
@@ -371,9 +391,13 @@ fn convert(args: &[String]) -> Result<u64, String> {
 /// outputs, weights read once per chunk.
 const VOICE_CHUNK: u32 = 32;
 
-/// Bytes of the speech decoder state (m_voice), 0 without one.
+/// Longest input of a speech recognizer, in seconds, unless --hear-max-s says otherwise.
+const HEAR_MAX_S: u32 = 30;
+
+/// Bytes of the speech decoder state (m_voice) or the audio encoder state (m_hear), 0
+/// without one.
 fn voice_bytes(k: &ggufc_ir::kernel::KernelIr) -> u64 {
-    k.voice.as_ref().map_or(0, ggufc_ir::voc::VocIr::state_bytes)
+    k.voice.as_ref().map_or(0, ggufc_ir::voc::VocIr::state_bytes) + k.hear.as_ref().map_or(0, ggufc_ir::hear::HearIr::state_bytes)
 }
 
 fn build(args: &[String]) -> Result<(), String> {

@@ -1,6 +1,7 @@
 //! Model IR, Kernel IR, passes and the memory planner.
 
 pub mod detmath;
+pub mod hear;
 pub mod kernel;
 pub mod model;
 pub mod passes;

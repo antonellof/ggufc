@@ -13,7 +13,6 @@ llama.cpp's: one sided exact Wilcoxon signed rank test on the paired SNRs, p >= 
 (Per utterance, which of the two is closer is decided by float32 rounding noise.)
 """
 import argparse
-import itertools
 import json
 import pathlib
 import subprocess
@@ -38,10 +37,14 @@ def wilcoxon_greater(d):
         return 1.0
     a = sorted(abs(x) for x in d)
     rank = {v: (2 * a.index(v) + a.count(v) + 1) / 2 for v in a}
-    r = [rank[abs(x)] for x in d]
-    w = sum(ri for ri, x in zip(r, d) if x > 0)
-    hits = sum(1 for signs in itertools.product((0, 1), repeat=len(r)) if sum(ri for ri, sg in zip(r, signs) if sg) >= w - 1e-9)
-    return hits / 2 ** len(r)
+    r2 = [int(round(2 * rank[abs(x)])) for x in d]  # doubled ranks: integers with ties
+    w2 = sum(ri for ri, x in zip(r2, d) if x > 0)
+    # count[s]: sign patterns whose positive doubled ranks sum to s (exact, O(n * sum))
+    count = [1] + [0] * sum(r2)
+    for ri in r2:
+        for t in range(len(count) - 1, ri - 1, -1):
+            count[t] += count[t - ri]
+    return sum(count[w2:]) / 2 ** len(r2)
 
 
 def run(cmd):

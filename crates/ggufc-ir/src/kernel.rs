@@ -221,6 +221,9 @@ pub struct KernelIr {
     /// Speech decoder (`add_voice`); its weights and tables go into weights.bin after the
     /// tokenizer's.
     pub voice: Option<crate::voc::VocIr>,
+    /// Audio encoder of a speech recognizer (`add_hear`); its weights and tables go into
+    /// weights.bin after the voice decoder's.
+    pub hear: Option<crate::hear::HearIr>,
     pub prologue: Vec<Call>,
     pub layer: Vec<Call>,
     pub head: Vec<Call>,
@@ -583,6 +586,7 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
         tok: None,
         tok_offsets: vec![],
         voice: None,
+        hear: None,
         prologue,
         layer,
         head,
@@ -858,6 +862,22 @@ pub fn plan_weights(mut k: KernelIr) -> Result<KernelIr, String> {
         v.table_offsets = Some((hann, cos, sin));
         off = sin + table;
     }
+    if let Some(h) = &mut k.hear {
+        for w in &mut h.weights {
+            for p in &mut w.planes {
+                off = off.div_ceil(al) * al;
+                p.offset = Some(off);
+                off += p.bytes;
+            }
+        }
+        let mut t = [0u64; 4];
+        for (i, len) in [h.hann.len(), h.cos.len(), h.sin.len(), h.mel_fb.len()].into_iter().enumerate() {
+            off = off.div_ceil(al) * al;
+            t[i] = off;
+            off += len as u64 * 4;
+        }
+        h.table_offsets = Some(t);
+    }
     let total = off.div_ceil(al) * al;
     k.weights_bytes = Some(total);
     k.weights_external = total >= LINK_LIMIT;
@@ -867,6 +887,19 @@ pub fn plan_weights(mut k: KernelIr) -> Result<KernelIr, String> {
 /// Largest weights.bin that `.incbin` links: assemblers keep a section's size in 32 bits
 /// (Apple's silently wraps it: a 4.95 GB file became 0.66 GB of data).
 pub const LINK_LIMIT: u64 = 1 << 32;
+
+/// Attaches the audio encoder (built by `hear::lower`); its embeddings must have the
+/// model's width.
+pub fn add_hear(mut k: KernelIr, h: crate::hear::HearIr) -> Result<KernelIr, String> {
+    if h.hp.n_out != k.hp.dim {
+        return Err(format!("audio encoder gives embeddings of {}, the model's dim is {}", h.hp.n_out, k.hp.dim));
+    }
+    if k.voice.is_some() {
+        return Err("a model with a speech decoder cannot also have an audio encoder".into());
+    }
+    k.hear = Some(h);
+    Ok(k)
+}
 
 /// Attaches the speech decoder (built by `voc::lower`); it must take frames of the
 /// model's width.
