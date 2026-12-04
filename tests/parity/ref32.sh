@@ -1,5 +1,6 @@
 #!/bin/sh
-# Reference logits for the 32 prompt parity sets (SmolLM2, Qwen2.5, Llama 3.2 1B):
+# Reference logits for the 32 prompt parity sets (SmolLM2, Qwen2.5, Llama 3.2 1B, and the
+# text decoder of Qwen3-ASR-0.6B, which has no F32 file: SKIP_F32=1):
 # out/p32/<model>/{f32,<q>,<q>_alt} for each quantization q in QUANTS. <q> is the
 # reference R (repack on, flash attention off); <q>_alt is the second configuration
 # N with every optional kernel choice flipped (repack off, flash attention on),
@@ -13,7 +14,7 @@ PY=${PY:-../../.venv/bin/python}
 MODELS=${MODELS:-$HOME/Dev/ggufc-ref/models}
 QUANTS=${QUANTS:-q8_0}
 make -s llama_logits llama_logits_norepack
-for m in "smollm2 smollm2-135m-instruct prompts32.txt" "qwen2.5 qwen2.5-0.5b-instruct prompts32-qwen2.txt" "llama3.2 llama-3.2-1b-instruct prompts32-llama3.txt"; do
+for m in "smollm2 smollm2-135m-instruct prompts32.txt" "qwen2.5 qwen2.5-0.5b-instruct prompts32-qwen2.txt" "llama3.2 llama-3.2-1b-instruct prompts32-llama3.txt" "qwen3asr qwen3-asr-0.6b prompts32-qwen2.txt"; do
     set -- $m
     case " ${ONLY:-$1} " in *" $1 "*) ;; *) continue ;; esac
     out=out/p32/$1

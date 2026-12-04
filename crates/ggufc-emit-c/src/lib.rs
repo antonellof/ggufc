@@ -60,8 +60,8 @@ pub struct EmitInfo {
 }
 
 /// External symbols of a generated project (renamed by `EmitInfo::prefix`).
-const EXTERNAL: [&str; 16] = [
-    "m_init", "m_eval", "m_hidden", "m_sample", "m_tokenize", "m_detokenize", "m_chat_prefix", "m_voice_init", "m_voice_push",
+const EXTERNAL: [&str; 18] = [
+    "m_init", "m_eval", "m_eval_embd", "m_embed_dump", "m_hidden", "m_sample", "m_tokenize", "m_detokenize", "m_chat_prefix", "m_voice_init", "m_voice_push",
     "m_voice_end", "m_worker", "m_weights", "m_weights_end", "m_weights_base", "m_logits_hook", "m_hidden_hook",
 ];
 
@@ -287,6 +287,8 @@ fn arg(k: &KernelIr, a: &Arg) -> String {
         Arg::Att => "c->a_f32".into(),
         Arg::Logits => "logits".into(),
         Arg::Hidden => "hidden".into(),
+        Arg::Embd => "embd + (long)b * M_DIM".into(),
+        Arg::Out => "out + (long)b * M_DIM".into(),
     }
 }
 
@@ -429,7 +431,7 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
     let _ = writeln!(h, "#define M_CHAT_TRIM {}\n", i64::from(tok.chat.trim));
     if mc {
         h += "/* Multicore state (M_CORES > 1): the barrier and the job core 0 hands to the\n * workers. Zero before the workers start (a static m_ctx is). */\n";
-        h += "typedef struct m_sync {\n    uint32_t count, gen; /* barrier */\n    uint32_t job, kind;  /* job counter and kind */\n    int32_t nb, row, p0;\n    uint32_t ready;      /* workers started (platform start up check) */\n    const int32_t *tok;\n    float *logits;\n} m_sync;\n\n";
+        h += "typedef struct m_sync {\n    uint32_t count, gen; /* barrier */\n    uint32_t job, kind;  /* job counter and kind */\n    int32_t nb, row, p0;\n    uint32_t ready;      /* workers started (platform start up check) */\n    const int32_t *tok;\n    const float *embd;\n    float *logits;\n} m_sync;\n\n";
     }
     h += "/* Every buffer of the model. Statically sized; the caller owns one instance\n * (normally a static variable). No other memory is used. */\nstruct m_ctx {\n";
     if mc {
@@ -461,6 +463,7 @@ int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits); /* logits: M_VOC
 int32_t m_sample(const float *logits, const m_sample_cfg *cfg, uint32_t *rng);
 int m_chat_prefix(int role, int32_t *out, int max);
 int m_hidden(m_ctx *c, float *out); /* M_DIM floats: final normalized hidden state of the last position */
+int m_eval_embd(m_ctx *c, const float *embd, int n, float *logits); /* as m_eval, with n rows of M_DIM floats as input embeddings */
 #if M_CORES > 1
 /* Run by the platform on each of cores 1 .. M_CORES - 1 (a thread or a started CPU)
  * after the context is zeroed; never returns. m_eval runs on core 0 and shares every
@@ -472,6 +475,7 @@ void m_worker(m_ctx *c, int core);
 /* Defined by the application. Called once per evaluated position. */
 void m_logits_hook(int32_t pos, const float *logits);
 void m_hidden_hook(int32_t pos, const float *hidden); /* M_DIM floats */
+void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, nb rows of M_DIM */
 #endif
 
 "#;
@@ -574,8 +578,11 @@ void m_hidden_hook(int32_t pos, const float *hidden); /* M_DIM floats */
         }
         c += "};\n";
         c += "\n/* Evaluate nb <= M_UBATCH tokens at positions p0 .. p0 + nb - 1, run by every core;\n * core 0 runs the serial kernels and advances c->pos. */\n";
-        c += "static void eval_chunk(m_ctx *c, const int32_t *tok, int nb, int p0, int core) {\n";
-        c += &calls_mc(k, &k.prologue, &cuts, "    ");
+        c += "static void eval_chunk(m_ctx *c, const int32_t *tok, const float *embd, int nb, int p0, int core) {\n    if (embd) {\n";
+        c += &calls_mc(k, &k.embd_in, &cuts, "        ");
+        c += "    } else {\n";
+        c += &calls_mc(k, &k.prologue, &cuts, "        ");
+        c += "    }\n";
         c += "    for (int l = 0; l < M_N_LAYER; l++) {\n";
         c += &calls_mc(k, &k.layer, &cuts, "        ");
         c += "    }\n    if (core == 0) c->pos = p0 + nb;\n}\n\n";
@@ -584,10 +591,15 @@ void m_hidden_hook(int32_t pos, const float *hidden); /* M_DIM floats */
         c += &calls_mc(k, &k.head, &cuts, "    ");
         c += "}\n\n";
     } else {
-        c += "static void eval_chunk(m_ctx *c, const int32_t *tok, int nb) {\n    const int p0 = c->pos;\n";
-        for cl in &k.prologue {
-            c += &call(k, cl, "    ");
+        c += "static void eval_chunk(m_ctx *c, const int32_t *tok, const float *embd, int nb) {\n    const int p0 = c->pos;\n    if (embd) {\n";
+        for cl in &k.embd_in {
+            c += &call(k, cl, "        ");
         }
+        c += "    } else {\n";
+        for cl in &k.prologue {
+            c += &call(k, cl, "        ");
+        }
+        c += "    }\n";
         c += "    for (int l = 0; l < M_N_LAYER; l++) {\n";
         for cl in &k.layer {
             c += &call(k, cl, "        ");
@@ -606,6 +618,11 @@ void m_hidden_hook(int32_t pos, const float *hidden); /* M_DIM floats */
         c += &call(k, cl, "    ");
     }
     c += "}\n\n";
+    c += "#ifdef LOGITS_DUMP\n/* Token embeddings as the prologue makes them (tests of m_eval_embd). */\nvoid m_embed_dump(const int32_t *tok, int nb, float *out) {\n";
+    for cl in &k.embed_out {
+        c += &call(k, cl, "    ");
+    }
+    c += "}\n#endif\n\n";
     c += API_C;
     if let Some(v) = &k.voice {
         c += "\n/* ---- speech decoder ---- */\n/* byte offsets of its weights and tables in weights.bin */\n";

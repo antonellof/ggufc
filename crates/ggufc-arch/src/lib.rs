@@ -9,7 +9,7 @@
 use ggufc_gguf::{GgmlType, Gguf};
 use ggufc_ir::{HParams, Model, Op, RopeKind, Value, ValueId, WRef, Weight};
 
-pub const ARCHS: [&str; 3] = ["llama", "qwen2", "qwen3"];
+pub const ARCHS: [&str; 4] = ["llama", "qwen2", "qwen3", "qwen3vl"];
 
 struct Arch {
     rope: RopeKind,
@@ -21,7 +21,9 @@ fn arch_info(name: &str) -> Result<Arch, String> {
     match name {
         "llama" => Ok(Arch { rope: RopeKind::Norm, qkv_bias: false, qk_norm: false }),
         "qwen2" => Ok(Arch { rope: RopeKind::Neox, qkv_bias: true, qk_norm: false }),
-        "qwen3" => Ok(Arch { rope: RopeKind::Neox, qkv_bias: false, qk_norm: true }),
+        // qwen3vl: the qwen3 decoder with interleaved M-RoPE; for text and audio tokens every
+        // section gets the same position, which is NEOX RoPE (checked in `build`)
+        "qwen3" | "qwen3vl" => Ok(Arch { rope: RopeKind::Neox, qkv_bias: false, qk_norm: true }),
         other => Err(format!("unsupported architecture '{other}' (supported: {})", ARCHS.join(", "))),
     }
 }
@@ -60,6 +62,22 @@ pub fn build(g: &Gguf, ctx: u32) -> Result<Model, String> {
         && rows as u32 != vocab
     {
         return Err(format!("vocab_size {vocab} but token_embd.weight has {rows} rows"));
+    }
+    if name == "qwen3vl" {
+        let deep = opt_u("n_deepstack_layers")?.unwrap_or(0);
+        if deep != 0 {
+            return Err(format!("qwen3vl with {deep} deepstack layers (a vision model) is not supported"));
+        }
+        let secs: Vec<u64> = g
+            .get(&key("rope.dimension_sections"))
+            .and_then(|v| v.as_array())
+            .ok_or("qwen3vl.rope.dimension_sections is missing")?
+            .iter()
+            .map(|v| v.as_u64().ok_or("qwen3vl.rope.dimension_sections is not integers"))
+            .collect::<Result<_, _>>()?;
+        if secs.iter().sum::<u64>() != u64::from(head_dim / 2) {
+            return Err(format!("qwen3vl M-RoPE sections {secs:?} do not cover head_dim/2 = {}", head_dim / 2));
+        }
     }
     if g.get(&key("rope.scaling.type")).is_some_and(|v| v.as_str() != Some("none")) {
         return Err("RoPE scaling is not supported".into());

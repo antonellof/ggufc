@@ -15,7 +15,7 @@ void m_init(m_ctx *c) {
 
 static void run_job(m_ctx *c, int core) {
     if (c->sync.kind == M_JOB_CHUNK) {
-        eval_chunk(c, c->sync.tok, c->sync.nb, c->sync.p0, core);
+        eval_chunk(c, c->sync.tok, c->sync.embd, c->sync.nb, c->sync.p0, core);
     } else {
         head_row(c, c->sync.row, c->sync.logits, core);
     }
@@ -30,9 +30,10 @@ void m_worker(m_ctx *c, int core) {
     }
 }
 
-static void chunk(m_ctx *c, const int32_t *tok, int nb) {
+static void chunk(m_ctx *c, const int32_t *tok, const float *embd, int nb) {
     c->sync.kind = M_JOB_CHUNK;
     c->sync.tok = tok;
+    c->sync.embd = embd;
     c->sync.nb = nb;
     c->sync.p0 = c->pos;
     k_publish(&c->sync);
@@ -47,19 +48,15 @@ static void head(m_ctx *c, int r, float *logits) {
     run_job(c, 0);
 }
 #else
-#define chunk(c, tok, nb) eval_chunk(c, tok, nb)
+#define chunk(c, tok, embd, nb) eval_chunk(c, tok, embd, nb)
 #define head(c, r, logits) head_row(c, r, logits)
 #endif
 
-int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits) {
-    if (n <= 0 || !tok) return M_ERR_ARG;
-    if (c->pos + n > M_CTX) return M_ERR_CTX_FULL;
-    for (int i = 0; i < n; i++) {
-        if (tok[i] < 0 || tok[i] >= M_VOCAB) return M_ERR_ARG;
-    }
+/* m_eval and m_eval_embd: tok ids, or embd rows when embd is set */
+static int eval_any(m_ctx *c, const int32_t *tok, const float *embd, int n, float *logits) {
     for (int done = 0; done < n;) {
         const int nb = n - done < M_UBATCH ? n - done : M_UBATCH;
-        chunk(c, tok + done, nb);
+        chunk(c, embd ? 0 : tok + done, embd ? embd + (long)done * M_DIM : 0, nb);
 #ifdef LOGITS_DUMP
         for (int b = 0; b < nb; b++) {
             head(c, b, c->logits); /* the head never writes the residual stream */
@@ -73,6 +70,21 @@ int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits) {
         if (done == n && logits) head(c, nb - 1, logits);
     }
     return 0;
+}
+
+int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits) {
+    if (n <= 0 || !tok) return M_ERR_ARG;
+    if (c->pos + n > M_CTX) return M_ERR_CTX_FULL;
+    for (int i = 0; i < n; i++) {
+        if (tok[i] < 0 || tok[i] >= M_VOCAB) return M_ERR_ARG;
+    }
+    return eval_any(c, tok, 0, n, logits);
+}
+
+int m_eval_embd(m_ctx *c, const float *embd, int n, float *logits) {
+    if (n <= 0 || !embd) return M_ERR_ARG;
+    if (c->pos + n > M_CTX) return M_ERR_CTX_FULL;
+    return eval_any(c, 0, embd, n, logits);
 }
 
 int m_hidden(m_ctx *c, float *out) {

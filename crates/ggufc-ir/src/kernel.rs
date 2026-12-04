@@ -124,6 +124,10 @@ pub enum Arg {
     Logits,
     /// The caller's hidden state buffer (m_hidden).
     Hidden,
+    /// Row b of the caller's input embeddings (m_eval_embd): embd + b * dim.
+    Embd,
+    /// Row b of the caller's output rows (m_embed_dump, test builds): out + b * dim.
+    Out,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -152,7 +156,7 @@ pub struct Split {
 }
 
 /// Bytes of the C `m_sync` block in `m_ctx` of a multicore model.
-pub const SYNC_BYTES: u64 = 48;
+pub const SYNC_BYTES: u64 = 56;
 
 /// Activation formats of the quantized matmuls: Q8_0 (32 per block, fp16 scale) for Q8_0
 /// and Q5_0 weights, Q8_K (256 per block, f32 scale, int16 sums of 16) for K-quants.
@@ -224,6 +228,12 @@ pub struct KernelIr {
     /// value written to the caller's buffer (Arg::Hidden). Reads only the residual
     /// stream (live across sections), so memory planning does not see it. Single core.
     pub hidden: Vec<Call>,
+    /// Replaces the prologue when the caller passes input embeddings (m_eval_embd): a
+    /// copy of each row into the residual stream.
+    pub embd_in: Vec<Call>,
+    /// The prologue with its output (the residual) redirected to the caller's rows:
+    /// token embeddings for tests of m_eval_embd (m_embed_dump, LOGITS_DUMP builds).
+    pub embed_out: Vec<Call>,
 }
 
 const QBLK: u64 = 32;
@@ -546,6 +556,7 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
     let layer = lw.section(&m.layer, false)?;
     let head = lw.section(&m.head, true)?;
     let hidden = hidden_calls(&mut lw, m)?;
+    let (embd_in, embed_out) = embd_calls(&lw, m, &prologue)?;
 
     let mut weights = vec![];
     for w in &m.weights {
@@ -576,7 +587,31 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
         layer,
         head,
         hidden,
+        embd_in,
+        embed_out,
     })
+}
+
+/// The prologue turns token ids into the residual stream and writes nothing else (else
+/// input embeddings could not replace it): `embd_in` copies the caller's rows there
+/// instead, `embed_out` is the prologue writing to the caller's rows.
+fn embd_calls(lw: &Lowering, m: &Model, prologue: &[Call]) -> Result<(Vec<Call>, Vec<Call>), String> {
+    let resid = lw.val_buf[&m.residual];
+    let mut out = prologue.to_vec();
+    for c in &mut out {
+        for a in &mut c.args {
+            match a {
+                Arg::Buf(b, Row::Token) if *b == resid => *a = Arg::Out,
+                Arg::Buf(..) | Arg::BufAll(_) => return Err("lower: the prologue writes buffers besides the residual; input embeddings not supported".into()),
+                _ => {}
+            }
+        }
+        if !c.per_token {
+            return Err("lower: the prologue has a call that is not per token; input embeddings not supported".into());
+        }
+    }
+    let copy = Call { kernel: "k_copy_f32", per_token: true, args: vec![Arg::Buf(resid, Row::Token), Arg::Embd, Arg::Int(i64::from(m.hp.dim))], split: None, layers: None };
+    Ok((vec![copy], out))
 }
 
 /// The head's ops before the one that writes the logits, lowered like the head, with
@@ -866,7 +901,7 @@ impl KernelIr {
     /// sizeof(m_ctx) under the C layout rules: int32 pos and hrow, the K and V caches (f32), the
     /// f32, i8 and u16 arenas, in that order. The generated code checks it at compile time.
     pub fn ctx_bytes(&self) -> u64 {
-        // multicore: m_sync first (8 uint32_t / int32_t, two pointers; LP64 targets)
+        // multicore: m_sync first (8 uint32_t / int32_t, three pointers; LP64 targets)
         let sync: &[(u64, u64)] = if self.cfg.cores > 1 { &[(8, SYNC_BYTES)] } else { &[] };
         let fields = [(4, 4), (4, 4), (4, self.kv.bytes / 2), (4, self.kv.bytes / 2), (4, 4 * self.arena_len(Elem::F32)), (1, self.arena_len(Elem::I8)), (2, 2 * self.arena_len(Elem::U16))];
         let mut off = 0u64;
@@ -879,7 +914,7 @@ impl KernelIr {
     }
 
     pub fn kernels_used(&self) -> BTreeSet<&'static str> {
-        self.prologue.iter().chain(&self.layer).chain(&self.head).chain(&self.hidden).map(|c| c.kernel).collect()
+        self.prologue.iter().chain(&self.layer).chain(&self.head).chain(&self.hidden).chain(&self.embd_in).chain(&self.embed_out).map(|c| c.kernel).collect()
     }
 
     pub fn dump(&self) -> String {
@@ -909,7 +944,7 @@ impl KernelIr {
         if let Some(b) = self.weights_bytes {
             let _ = writeln!(s, "  total {b} bytes{}", if self.weights_external { ", mapped at run time (over the link limit)" } else { "" });
         }
-        for (title, calls) in [("prologue", &self.prologue), ("layer", &self.layer), ("head", &self.head), ("hidden", &self.hidden)] {
+        for (title, calls) in [("prologue", &self.prologue), ("layer", &self.layer), ("head", &self.head), ("hidden", &self.hidden), ("embd_in", &self.embd_in), ("embed_out", &self.embed_out)] {
             let _ = writeln!(s, "{title}");
             for c in calls {
                 let args: Vec<String> = c.args.iter().map(|a| self.arg_text(a)).collect();
@@ -1182,6 +1217,22 @@ mod tests {
         let d = k.dump();
         assert!(d.contains("hidden\n  k_rmsnorm_generic(Hidden, x[r], output_norm.F, 64, "), "{d}");
         assert!(k.kernels_used().contains("k_rmsnorm_generic"));
+    }
+
+    #[test]
+    fn input_embeddings_replace_the_prologue() {
+        let k = full(q8(tiny(true)), Isa::Neon);
+        // embd_in: one copy of row b of the caller's embeddings into the residual
+        assert_eq!(k.embd_in.len(), 1);
+        let c = &k.embd_in[0];
+        assert_eq!((c.kernel, c.per_token, &c.args[1..]), ("k_copy_f32", true, &[Arg::Embd, Arg::Int(64)][..]));
+        assert_eq!(k.prologue[0].args[0], c.args[0], "the copy writes where the prologue writes");
+        // embed_out: the prologue writing to the caller's rows
+        assert_eq!(k.embed_out.len(), k.prologue.len());
+        assert_eq!(k.embed_out[0].args[0], Arg::Out);
+        assert_eq!(k.embed_out[0].args[1..], k.prologue[0].args[1..]);
+        let d = k.dump();
+        assert!(d.contains("embd_in\n  [b] k_copy_f32(x[b], Embd, 64)"), "{d}");
     }
 
     #[test]

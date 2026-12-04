@@ -864,6 +864,7 @@ static float last_hidden[M_DIM];
 
 void m_logits_hook(int32_t pos, const float *l) {
     (void)pos;
+    if (!dump_file) return;
     if (fwrite(l, sizeof(float), M_VOCAB, dump_file) != M_VOCAB) {
         fprintf(stderr, "write failed\n");
         exit(1);
@@ -947,6 +948,20 @@ int main(int argc, char **argv) {
         return 1;
     }
     fprintf(stderr, "dumped %d positions in %.1f ms\n", n_ids, now_ms() - t0);
+    { /* m_eval_embd with the prompt's token embeddings must give m_eval's logits */
+        static float l1[M_VOCAB], l2[M_VOCAB], e[(long)M_CTX * M_DIM];
+        dump_file = 0;
+        hidden_file = 0;
+        for (int i = 0; i < n_prompt; i += M_UBATCH) m_embed_dump(ids + i, n_prompt - i < M_UBATCH ? n_prompt - i : M_UBATCH, e + (long)i * M_DIM);
+        m_init(&ctx);
+        rc = m_eval(&ctx, ids, n_prompt, l1);
+        m_init(&ctx);
+        if (rc != 0 || m_eval_embd(&ctx, e, n_prompt, l2) != 0 || memcmp(l1, l2, sizeof l1) != 0) {
+            fprintf(stderr, "m_eval_embd: logits differ from m_eval\n");
+            return 1;
+        }
+        fprintf(stderr, "m_eval_embd: bit identical to m_eval on %d prompt tokens\n", n_prompt);
+    }
 #else
     const int n_gen = atoi(argv[3]);
     if (n_gen < 1 || n_prompt + n_gen > M_CTX) {

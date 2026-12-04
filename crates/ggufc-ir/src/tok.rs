@@ -183,7 +183,9 @@ fn chat_from_template(t: &str, ids: &HashMap<&str, u32>) -> Result<Chat, String>
     let chatml = has("<|im_start|>")
         && has("<|im_end|>")
         && (has("'<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>' + '\n'")
-            || has("'<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>' + '\\n'"));
+            || has("'<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>' + '\\n'")
+            // Qwen3-ASR: the turn in two statements
+            || (has("{{- '<|im_start|>' + message.role + '\\n' -}}") && has("{{- message.content + '<|im_end|>\\n' -}}")));
     if !chatml {
         return Err("chat template: only ChatML templates are supported (no '<|im_start|>' + role + content + '<|im_end|>' pattern found)".into());
     }
@@ -502,6 +504,15 @@ mod tests {
         // bytes of a normal token are raw bytes: 'Ġ' is the space byte
         let sp = t.byte_token[b' ' as usize] as usize;
         assert_eq!(&t.bytes[t.offsets[sp] as usize..t.offsets[sp + 1] as usize], b" ");
+    }
+
+    #[test]
+    fn chatml_in_two_statements() {
+        let ids: HashMap<&str, u32> = [("<|im_start|>", 1), ("<|im_end|>", 2)].into_iter().collect();
+        let t = "{%- for message in messages -%}\n{{- '<|im_start|>' + message.role + '\\n' -}}\n{{- message.content + '<|im_end|>\\n' -}}\n{%- endfor -%}";
+        let c = chat_from_template(t, &ids).unwrap();
+        assert_eq!((c.user.as_str(), c.end.as_str(), c.eot), ("<|im_start|>user\n", "<|im_end|>\n", 2));
+        assert!(chat_from_template("{{- message.content + '<|im_end|>\\n' -}}", &ids).is_err());
     }
 
     #[test]
