@@ -10,7 +10,7 @@ Set TypingSpeed 35ms
 Set Theme "Builtin Light"
 
 Hide
-Type "export PATH=$PWD/target/release:/opt/homebrew/Cellar/lld@22/22.1.8/bin:/opt/homebrew/opt/llvm/bin:$PATH PS1='$ ' && rm -rf out/demo && clear"
+Type "export PATH=$PWD/target/release:/opt/homebrew/opt/lld@22/bin:/opt/homebrew/opt/llvm/bin:$PATH PS1='$ ' && rm -rf out/demo && clear"
 Enter
 Show
 
@@ -21,7 +21,7 @@ Enter
 Sleep 4s
 Type "# 2. Build the C into a bootable kernel image (no Linux, no libc, no malloc)"
 Enter
-Type "ggufc image out/demo > /dev/null && ls -lh out/demo/build/image/model.img"
+Type "ggufc image out/demo > /dev/null && du -h out/demo/build/image/model.img"
 Enter
 Sleep 10s
 Type "clear"

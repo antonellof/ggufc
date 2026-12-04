@@ -8,6 +8,19 @@
 
 *Qwen2.5-0.5B (Q4_K_M) compiled to C, built into a 382 MB arm64 kernel image and booted in QEMU with 4 cores: no Linux and no libc in the VM, the model answers on the serial console and powers the VM off. Recorded on a development Mac with [`docs/demo-qemu.tape`](docs/demo-qemu.tape) (VHS). It is a demo, not a speed measurement.*
 
+<details>
+<summary>More recordings: a multi-turn chat on the image console, and the same thing on an emulated Raspberry Pi 4</summary>
+
+![Terminal recording: the Qwen2.5-0.5B kernel image boots in QEMU straight into a chat; three questions answered on the serial console, then /off](docs/demo-chat.gif)
+
+*The same image without a baked prompt: it boots into a chat on the serial console. The KV cache keeps the turns, `/off` powers the VM off. [`docs/demo-chat.tape`](docs/demo-chat.tape).*
+
+![Terminal recording: SmolLM2-135M compiled for the Raspberry Pi 4 profile, booted in QEMU's raspi4b machine on 4 emulated cores, answering two questions on the mini UART](docs/demo-pi4.gif)
+
+*SmolLM2-135M (Q8_0) compiled for the Raspberry Pi 4 profile (`targets/raspi4.toml`) and booted in QEMU's emulated `raspi4b` machine (software emulation, no KVM) on 4 cores, chatting on the mini UART. The Pi 4 profile has not been run on real hardware yet. [`docs/demo-pi4.tape`](docs/demo-pi4.tape).*
+
+</details>
+
 ![GGUFC pipeline: a GGUF file and a target profile compile to a C99 project, which builds a hosted library, a freestanding library or a bootable arm64 kernel image](docs/pipeline.svg)
 
 ## The idea in one minute
@@ -321,6 +334,8 @@ m_detokenize(next, text, sizeof text);     /* the token's bytes */
 Every function returns a negative error code instead of a count when a buffer is too small (checks left out above). Generation stops at `M_TOK_EOS` or `M_TOK_EOT`.
 
 `m_hidden(&ctx, h)` writes the final normalized hidden state of the last evaluated position (`M_DIM` floats, the input of the output matmul) into `h`. Speech models such as Soprano feed it to their audio decoder. `m_eval` may be called with `logits` NULL when only the hidden state is needed.
+
+**Speech output (in progress).** `ggufc convert soprano.gguf --mmproj mmproj-soprano.gguf` also compiles Soprano's audio decoder (Vocos: ConvNeXt blocks and an inverse STFT) into the same project. `m_voice_push` takes one hidden state per generated token and returns 32 kHz PCM as soon as a chunk is ready (`--voice-chunk`, 8 frames by default); `m_voice_end` flushes the rest. Streaming gives bit for bit the same audio as decoding the whole utterance at once, and its state is one static `m_voice` whose size the compiler prints. On the 8 test utterances its accuracy against a float64 reference is not worse than llama.cpp's. Text in, speech out in one program, and audio out from the kernel image, come next.
 
 A multicore build (`M_CORES` > 1) needs its workers first. Run `m_worker(&ctx, i)` on a thread or CPU for each `i` from 1 to `M_CORES - 1` before calling `m_eval`. These calls never return, and the context must start zeroed (a static one does). `m_eval` runs on core 0 and shares every matmul with them. The demo `main.c` does this with pthreads.
 
