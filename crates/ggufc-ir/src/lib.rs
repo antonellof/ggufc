@@ -5,6 +5,7 @@ pub mod kernel;
 pub mod model;
 pub mod passes;
 pub mod tok;
+pub mod voc;
 
 #[cfg(any(test, feature = "testmodel"))]
 pub mod testmodel;

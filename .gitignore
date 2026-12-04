@@ -18,3 +18,4 @@ runtime/platform/build/
 tests/parity/llama_tokenize
 /models
 examples/prebuilt/*/build/
+tests/parity/llama_vocos
