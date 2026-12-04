@@ -53,7 +53,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.first().map(String::as_str) {
         Some("inspect") => inspect(&args[1..]),
-        Some("convert") => convert(&args[1..]),
+        Some("convert") => convert(&args[1..]).map(|_| ()),
         Some("build") => build(&args[1..]),
         Some("verify") => verify(&args[1..]),
         Some("bench") => bench(&args[1..]),
@@ -202,7 +202,9 @@ fn opts(args: &[String], with_value: &[&str], bools: &[&str]) -> Result<(Vec<Str
     Ok((pos, o))
 }
 
-fn convert(args: &[String]) -> Result<(), String> {
+/// Converts one model; returns the bytes it needs in RAM next to another model (weights,
+/// context, decoder state and the say.c statics), for a chat + voice image.
+fn convert(args: &[String]) -> Result<u64, String> {
     let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix"], &[])?;
     let [gguf_path] = pos.as_slice() else { return Err(format!("convert takes one GGUF file\n{USAGE}")) };
     let tpath = o.get("--target").ok_or("convert needs --target")?;
@@ -226,35 +228,35 @@ fn convert(args: &[String]) -> Result<(), String> {
     let mut m = ggufc_arch::build(&g, ctx)?;
     if dump == Some("template") {
         print!("{}", m.dump());
-        return Ok(());
+        return Ok(0);
     }
     for name in ggufc_ir::passes::PASSES {
         m = ggufc_ir::passes::run(name, m).map_err(|e| format!("{name}: {e}"))?;
         if dump == Some(name) {
             print!("{}", m.dump());
-            return Ok(());
+            return Ok(0);
         }
     }
     let cfg = LowerCfg { isa: tgt.isa, cores: tgt.cores, ubatch: tgt.ubatch, align: tgt.align };
     let mut k = kernel::lower(&m, &cfg)?;
     if dump == Some("lower") {
         print!("{}", k.dump());
-        return Ok(());
+        return Ok(0);
     }
     k = kernel::plan_memory(k).map_err(|e| format!("plan_memory: {e}"))?;
     if dump == Some("plan_memory") {
         print!("{}", k.dump());
-        return Ok(());
+        return Ok(0);
     }
     k = kernel::plan_cores(k).map_err(|e| format!("plan_cores: {e}"))?;
     if dump == Some("plan_cores") {
         print!("{}", k.dump());
-        return Ok(());
+        return Ok(0);
     }
     let tok = ggufc_ir::tok::build(&g.tokenizer().map_err(|e| e.to_string())?).map_err(|e| format!("tokenizer: {e}"))?;
     if dump == Some("tokenizer") {
         print!("{}", tok.dump());
-        return Ok(());
+        return Ok(0);
     }
     k = kernel::add_tokenizer(k, tok)?;
     // chat + voice: the TTS model and its decoder go to <out>/voice, with tts_ names
@@ -275,20 +277,30 @@ fn convert(args: &[String]) -> Result<(), String> {
         let v = ggufc_ir::voc::lower(vm, tgt.isa, chunk)?;
         if dump == Some("voice") {
             print!("{}", v.dump());
-            return Ok(());
+            return Ok(0);
         }
         k = kernel::add_voice(k, v)?;
     }
     k = kernel::plan_weights(k).map_err(|e| format!("plan_weights: {e}"))?;
     if dump == Some("plan_weights") {
         print!("{}", k.dump());
-        return Ok(());
+        return Ok(0);
     }
     if let Some(d) = dump {
         return Err(format!("unknown pass '{d}' for --dump-ir"));
     }
     let out_dir = out_dir.expect("checked above");
 
+    let mut voice_need = 0u64;
+    if let (Some(v), dir) = (voice_sub, &out_dir) {
+        let mut a = vec![v.clone(), "--target".into(), tpath.clone(), "--cores".into(), "1".into(), "--prefix".into(), "tts".into()];
+        a.extend(["--ctx".into(), o.get("--voice-ctx").cloned().unwrap_or_else(|| "512".into())]);
+        a.extend(["--mmproj".into(), o["--mmproj"].clone(), "-o".into(), dir.join("voice").to_string_lossy().into_owned()]);
+        if let Some(c) = o.get("--voice-chunk") {
+            a.extend(["--voice-chunk".into(), c.clone()]);
+        }
+        voice_need = convert(&a)?;
+    }
     if tgt.image.is_some() && k.weights_external {
         return Err(format!(
             "target {}: weights.bin is {} bytes, over the {} byte link limit; kernel images need smaller weights (quantize the model)",
@@ -299,7 +311,7 @@ fn convert(args: &[String]) -> Result<(), String> {
     }
     if let (Some(img), Some(ram)) = (&tgt.image, tgt.ram_bytes) {
         // load offset + weights + model context + a stack per core; code and tables come on top
-        let need = (img.load_addr - img.ram_base) + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty()));
+        let need = (img.load_addr - img.ram_base) + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + voice_need + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty()));
         if need > ram {
             return Err(format!("target {}: the image needs at least {need} bytes of RAM, ram_bytes is {ram}", tgt.name));
         }
@@ -308,20 +320,12 @@ fn convert(args: &[String]) -> Result<(), String> {
     // alignment), 2 MiB aligned; the weights must fit in RAM there too
     if let (Some(img), Some(ram)) = (tgt.image.as_mut(), tgt.ram_bytes) {
         const MIB2: u64 = 2 << 20;
-        let end = img.load_addr + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty())) + (32 << 20);
+        let end = img.load_addr + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + voice_need + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty())) + (32 << 20);
         img.initrd_addr = end.div_ceil(MIB2) * MIB2;
-        if img.initrd_addr + k.weights_bytes.unwrap_or(0) > img.ram_base + ram {
+        // chat + voice: the voice's weights are always linked in, so no initrd variant
+        if voice_sub.is_none() && img.initrd_addr + k.weights_bytes.unwrap_or(0) > img.ram_base + ram {
             return Err(format!("target {}: no room for the weights as initrd above the image in ram_bytes {ram}", tgt.name));
         }
-    }
-    if let (Some(v), dir) = (voice_sub, &out_dir) {
-        let mut a = vec![v.clone(), "--target".into(), tpath.clone(), "--cores".into(), "1".into(), "--prefix".into(), "tts".into()];
-        a.extend(["--ctx".into(), o.get("--voice-ctx").cloned().unwrap_or_else(|| "512".into())]);
-        a.extend(["--mmproj".into(), o["--mmproj"].clone(), "-o".into(), dir.join("voice").to_string_lossy().into_owned()]);
-        if let Some(c) = o.get("--voice-chunk") {
-            a.extend(["--voice-chunk".into(), c.clone()]);
-        }
-        convert(&a)?;
     }
     // weights first: their CRC-32 goes into the generated code
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
@@ -360,7 +364,7 @@ fn convert(args: &[String]) -> Result<(), String> {
     }
     println!("  weights {} bytes ({}) in .rodata, crc32 {crc:08x}", n, mib(n));
     println!("  kernels {}", k.kernels_used().into_iter().collect::<Vec<_>>().join(" "));
-    Ok(())
+    Ok(k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + 4 * (u64::from(ctx) + u64::from(k.hp.vocab) + u64::from(k.hp.dim)))
 }
 
 /// Rows of the speech decoder's streaming chunk: 8 frames (32 rows) between audio
