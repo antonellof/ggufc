@@ -18,7 +18,7 @@ ggufc image out/pi4            # out/pi4/build/image/model.img
 
 ## SD card
 
-Format the card's first partition as FAT32, then copy:
+The card needs these files on a FAT32 partition:
 
 - from the [Raspberry Pi firmware](https://github.com/raspberrypi/firmware/tree/master/boot):
   `start4.elf`, `fixup4.dat`, `bcm2711-rpi-4-b.dtb`
@@ -35,6 +35,16 @@ Format the card's first partition as FAT32, then copy:
 - a `cmdline.txt` (one line): `max_tokens=128 prompt=What is the capital of France?`.
   Leave it empty to chat on the console instead. Each line is a turn of one
   conversation; `/reset` starts over. There is no power-off without PSCI: `/off` halts.
+
+`ggufc sdcard` writes a whole card image from them, with no formatting tools needed:
+
+```
+ggufc sdcard -o pi4.img start4.elf fixup4.dat bcm2711-rpi-4-b.dtb config.txt cmdline.txt \
+    out/pi4/build/image/model.img
+dd if=pi4.img of=/dev/rdiskN bs=4m    # or Raspberry Pi Imager, "Use custom"
+```
+
+The card holds no Linux, and no root file system: five files, then the model.
 
 ## Console
 

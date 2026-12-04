@@ -164,6 +164,8 @@ The console driver is PL011 or 16550 (`console = "ns16550@0x..."`), set by the p
 
 For image targets the converter also writes `boot.cmd` and `boot.scr`, a U-Boot script (no `mkimage` needed). Put `boot.scr` and `model.img` on a partition U-Boot scans and its distro boot loads the image with `booti` and starts it with U-Boot's own device tree. If `weights.bin` is next to them, the script loads it as the initrd for the image built by `make image-initrd`. Bootargs come from the U-Boot variable `ggufc_args`.
 
+`ggufc sdcard -o card.img out/smol/boot.scr out/smol/build/image/model.img` writes these files into a disk image (MBR plus one FAT32 partition, deterministic, no host tools), ready for `dd` to an SD card or USB stick.
+
 `tests/image/uboot.sh` runs this end to end: stock U-Boot 2025.01 for QEMU (Debian's `u-boot-qemu`) boots from a virtio disk. The answer is bit identical to the hosted build at 1 and 4 cores, with weights linked and as initrd.
 
 ### Multicore image

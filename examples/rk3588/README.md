@@ -23,6 +23,10 @@ ext4) of an SD card or USB stick. U-Boot's distro boot finds `boot.scr` and runs
 the variant without linked weights (`make -C out/rk image-initrd`), also copy
 `out/rk/weights.bin`. The script then loads it as the initrd.
 
+Or write a ready card image: `ggufc sdcard -o rk.img out/rk/boot.scr
+out/rk/build/image/model.img`, then `dd` it to the card. U-Boot must stay where the board
+keeps it (SPI flash on most RK3588 boards).
+
 Set the question, or leave it out to type questions on the console:
 
 ```

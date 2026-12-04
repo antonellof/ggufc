@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use ggufc_gguf::{Gguf, Value};
 use ggufc_ir::kernel::{self, LowerCfg};
 
+mod sdcard;
 mod target;
 use target::Target;
 
@@ -23,6 +24,11 @@ const USAGE: &str = "usage:
   ggufc image   <dir>
       builds build/image/model.img, the model as an arm64 kernel (needs a target
       profile with platform = \"image\"), and prints its section sizes
+  ggufc sdcard  -o <card.img> [--label <name>] <file | name=file>...
+      a disk image (MBR + one FAT32 partition) holding the files in its root
+      directory, for an SD card or USB stick: e.g. model.img and boot.scr for U-Boot,
+      or the Raspberry Pi firmware, config.txt and model.img. name=file stores the
+      file under another name. Write it with dd or any SD card writer
   ggufc bench   <dir> --against <model.gguf> [--threads <n>] [--runs <n>] [--json <resultsdir>]
                 [--prompt <file>]
       the compiled model against llama.cpp on the same GGUF, prompt and threads (the
@@ -45,6 +51,7 @@ fn main() -> ExitCode {
         Some("verify") => verify(&args[1..]),
         Some("bench") => bench(&args[1..]),
         Some("image") => image(&args[1..]),
+        Some("sdcard") => sdcard_cmd(&args[1..]),
         Some("-h" | "--help") | None => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -336,6 +343,25 @@ fn image(args: &[String]) -> Result<(), String> {
         return Err(format!("make image failed in {dir}"));
     }
     println!("{dir}/build/image/model.img");
+    Ok(())
+}
+
+fn sdcard_cmd(args: &[String]) -> Result<(), String> {
+    let (pos, o) = opts(args, &["-o", "--label"], &[])?;
+    let out = o.get("-o").ok_or(format!("sdcard needs -o <card.img>\n{USAGE}"))?;
+    let files: Vec<sdcard::Entry> = pos
+        .iter()
+        .map(|a| match a.split_once('=') {
+            Some((name, path)) => sdcard::Entry { name: name.to_owned(), path: path.into() },
+            None => {
+                let p = std::path::PathBuf::from(a);
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                sdcard::Entry { name, path: p }
+            }
+        })
+        .collect();
+    let size = sdcard::write(std::path::Path::new(out), &files, o.get("--label").map_or("GGUFC", String::as_str))?;
+    println!("{out}: {size} bytes, FAT32, {} files", files.len());
     Ok(())
 }
 
