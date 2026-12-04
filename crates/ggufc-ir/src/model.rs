@@ -84,6 +84,9 @@ pub enum Op {
     Linear { out: ValueId, x: ValueId, w: WRef, bias: Option<WRef> },
     /// In place rotary embedding of `heads` heads of `head_dim`.
     Rope { x: ValueId, heads: u32 },
+    /// In place RMS norm of each of `heads` heads of `head_dim`, with one weight of
+    /// `head_dim` shared by the heads (Qwen3's q_norm and k_norm).
+    HeadNorm { x: ValueId, heads: u32, w: WRef },
     /// Append k and v of the chunk to the KV cache of the current layer.
     KvStore { k: ValueId, v: ValueId },
     /// Causal grouped query attention of q over the cache of the current layer.
@@ -100,7 +103,7 @@ impl Op {
         match *self {
             Op::Embed { .. } => vec![],
             Op::RmsNorm { x, .. } | Op::Linear { x, .. } => vec![x],
-            Op::Rope { x, .. } => vec![x],
+            Op::Rope { x, .. } | Op::HeadNorm { x, .. } => vec![x],
             Op::KvStore { k, v } => vec![k, v],
             Op::Attention { q, .. } => vec![q],
             Op::SwiGlu { gate, up } => vec![gate, up],
@@ -112,7 +115,7 @@ impl Op {
     pub fn writes(&self) -> Vec<ValueId> {
         match *self {
             Op::Embed { out, .. } | Op::RmsNorm { out, .. } | Op::Linear { out, .. } | Op::Attention { out, .. } => vec![out],
-            Op::Rope { x, .. } => vec![x],
+            Op::Rope { x, .. } | Op::HeadNorm { x, .. } => vec![x],
             Op::KvStore { .. } => vec![],
             Op::SwiGlu { gate, .. } => vec![gate],
             Op::Add { acc, .. } => vec![acc],
@@ -122,7 +125,7 @@ impl Op {
     pub fn weights(&self) -> Vec<&WRef> {
         match self {
             Op::Embed { table, .. } => vec![table],
-            Op::RmsNorm { w, .. } => vec![w],
+            Op::RmsNorm { w, .. } | Op::HeadNorm { w, .. } => vec![w],
             Op::Linear { w, bias, .. } => {
                 let mut v = vec![w];
                 v.extend(bias.iter());
@@ -260,6 +263,7 @@ impl Model {
                 format!("{} = linear {} {}{}", v(*out), v(*x), w(wt), bias.as_ref().map(|b| format!(" + {}", w(b))).unwrap_or_default())
             }
             Op::Rope { x, heads } => format!("rope {} heads={heads}", v(*x)),
+            Op::HeadNorm { x, heads, w: wt } => format!("headnorm {} heads={heads} {}", v(*x), w(wt)),
             Op::KvStore { k, v: vv } => format!("kv_store {} {}", v(*k), v(*vv)),
             Op::Attention { out, q } => format!("{} = attention {}", v(*out), v(*q)),
             Op::SwiGlu { gate, up } => format!("swiglu {} {}", v(*gate), v(*up)),

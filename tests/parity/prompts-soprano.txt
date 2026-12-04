@@ -1,0 +1,8 @@
+[STOP][TEXT]Hello, this is a test of the speech model.[START]
+[STOP][TEXT]The quick brown fox jumps over the lazy dog.[START]
+[STOP][TEXT]Good morning! How are you doing today?[START]
+[STOP][TEXT]Please turn left at the next intersection, then continue for two hundred meters.[START]
+[STOP][TEXT]I'm not sure that's a good idea, but let's try it anyway.[START]
+[STOP][TEXT]The weather tomorrow will be sunny, with a high of twenty four degrees.[START]
+[STOP][TEXT]Welcome back. Your battery is at eighty percent.[START]
+[STOP][TEXT]Once upon a time, in a small village by the sea, there lived an old fisherman.[START]

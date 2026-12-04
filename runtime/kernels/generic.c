@@ -76,6 +76,12 @@ static inline void k_rmsnorm_generic(float *y, const float *x, const float *w, i
     for (int i = 0; i < n; i++) y[i] = (x[i] * scale) * w[i];
 }
 
+/* In place RMS norm of each of `heads` rows of d, with one weight of d (Qwen3 q_norm,
+ * k_norm): ggml's rms_norm on the [d, heads] view. */
+static inline void k_headnorm_generic(float *x, const float *w, int heads, int d, float eps) {
+    for (int h = 0; h < heads; h++) k_rmsnorm_generic(x + h * d, x + h * d, w, d, eps);
+}
+
 static inline void k_add_generic(float *y, const float *x, int n) {
     for (int i = 0; i < n; i++) y[i] += x[i];
 }

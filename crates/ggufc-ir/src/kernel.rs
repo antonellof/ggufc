@@ -232,6 +232,7 @@ pub fn kernel_for(op: &str, ty: Option<GgmlType>, isa: Isa, head_dim: u32) -> Re
         ("embed", Some(T::Q4K), _) => "k_embed_q4_K",
         ("embed", Some(T::Q6K), _) => "k_embed_q6_K",
         ("rmsnorm", _, _) => "k_rmsnorm_generic",
+        ("headnorm", _, _) => "k_headnorm_generic",
         ("matmul", Some(T::F32), Generic) => "k_matmul_f32_generic",
         ("matmul", Some(T::F32), Neon) => "k_matmul_f32_neon",
         ("matmul", Some(T::Q8_0), Generic) => "k_matmul_q8_0_generic",
@@ -443,6 +444,14 @@ impl Lowering<'_> {
                             args: vec![row(self, *out), Self::w(b, Plane::F), Arg::Int(rows as i64)],
                         });
                     }
+                }
+                Op::HeadNorm { x, heads, w } => {
+                    calls.push(Call {
+                        split: None, layers: None,
+                        kernel: kernel_for("headnorm", None, isa, hp.head_dim)?,
+                        per_token: true,
+                        args: vec![row(self, *x), Self::w(w, Plane::F), Arg::Int((*heads).into()), Arg::Int(hp.head_dim.into()), Arg::Float(hp.norm_eps)],
+                    });
                 }
                 Op::Rope { x, heads } => {
                     let k = match hp.rope_kind {

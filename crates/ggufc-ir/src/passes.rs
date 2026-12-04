@@ -117,6 +117,16 @@ pub fn infer_shapes(mut m: Model) -> PassResult {
                     return Err(format!("{text}: {heads} heads of {} do not cover width {xw}", hp.head_dim));
                 }
             }
+            Op::HeadNorm { x, heads, w } => {
+                let xw = get(&width, *x, &text)?;
+                if heads * hp.head_dim != xw {
+                    return Err(format!("{text}: {heads} heads of {} do not cover width {xw}", hp.head_dim));
+                }
+                let n = vector(&m, w, &text)?;
+                if n != hp.head_dim {
+                    return Err(format!("{text}: head norm weight has {n} elements, head_dim is {}", hp.head_dim));
+                }
+            }
             Op::KvStore { k, v } => {
                 for id in [k, v] {
                     let w = get(&width, *id, &text)?;
@@ -213,7 +223,7 @@ pub fn tie_weights(mut m: Model) -> PassResult {
     for op in m.prologue.iter_mut().chain(m.layer.iter_mut()).chain(m.head.iter_mut()) {
         match op {
             Op::Embed { table, .. } => fix(table),
-            Op::RmsNorm { w, .. } => fix(w),
+            Op::RmsNorm { w, .. } | Op::HeadNorm { w, .. } => fix(w),
             Op::Linear { w, bias, .. } => {
                 fix(w);
                 if let Some(b) = bias {
@@ -280,6 +290,24 @@ mod tests {
         let mut m = tiny(true);
         m.hp.ctx = 10_000;
         assert!(infer_shapes(m).unwrap_err().contains("training context"));
+    }
+
+    #[test]
+    fn head_norm_shapes() {
+        use crate::model::Weight;
+        // q_norm of head_dim on 4 heads of q: accepted; a weight of the wrong size is not
+        let with_norm = |n: u64| {
+            let mut m = tiny(true);
+            for l in 0..2 {
+                m.weights.push(Weight { key: "attn_q_norm".into(), layer: Some(l), src: format!("blk.{l}.attn_q_norm.weight"), ty: ggufc_gguf::GgmlType::F32, dims: vec![n] });
+            }
+            let q = m.values.iter().position(|v| v.name == "q").unwrap();
+            m.layer.insert(4, Op::HeadNorm { x: crate::model::ValueId(q as u32), heads: 4, w: WRef::Layer("attn_q_norm".into()) });
+            m
+        };
+        let m = infer_shapes(with_norm(16)).unwrap();
+        assert_eq!(m.op_text(&m.layer[4]), "headnorm q heads=4 attn_q_norm[l]");
+        assert!(infer_shapes(with_norm(64)).unwrap_err().contains("head_dim is 16"));
     }
 
     #[test]

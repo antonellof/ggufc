@@ -1,24 +1,27 @@
 //! Architecture templates: GGUF metadata and tensor names to Model IR.
 //!
-//! One template, `llama_decoder`, covers `llama` (SmolLM2, Llama) and `qwen2`
-//! (Qwen2.5: biases on q, k, v and NEOX RoPE). Llama 3's `rope_freqs.weight` divides
+//! One template, `llama_decoder`, covers `llama` (SmolLM2, Llama), `qwen2`
+//! (Qwen2.5: biases on q, k, v and NEOX RoPE) and `qwen3` (NEOX RoPE, no biases, an
+//! RMS norm on each head of q and k before RoPE). Llama 3's `rope_freqs.weight` divides
 //! the RoPE angle of each pair. The template declares the exact tensor
 //! set it expects; a missing or extra tensor is an error.
 
 use ggufc_gguf::{GgmlType, Gguf};
 use ggufc_ir::{HParams, Model, Op, RopeKind, Value, ValueId, WRef, Weight};
 
-pub const ARCHS: [&str; 2] = ["llama", "qwen2"];
+pub const ARCHS: [&str; 3] = ["llama", "qwen2", "qwen3"];
 
 struct Arch {
     rope: RopeKind,
     qkv_bias: bool,
+    qk_norm: bool,
 }
 
 fn arch_info(name: &str) -> Result<Arch, String> {
     match name {
-        "llama" => Ok(Arch { rope: RopeKind::Norm, qkv_bias: false }),
-        "qwen2" => Ok(Arch { rope: RopeKind::Neox, qkv_bias: true }),
+        "llama" => Ok(Arch { rope: RopeKind::Norm, qkv_bias: false, qk_norm: false }),
+        "qwen2" => Ok(Arch { rope: RopeKind::Neox, qkv_bias: true, qk_norm: false }),
+        "qwen3" => Ok(Arch { rope: RopeKind::Neox, qkv_bias: false, qk_norm: true }),
         other => Err(format!("unsupported architecture '{other}' (supported: {})", ARCHS.join(", "))),
     }
 }
@@ -108,6 +111,11 @@ pub fn build(g: &Gguf, ctx: u32) -> Result<Model, String> {
                 expected.push((format!("{k}_bias"), Some(l), format!("blk.{l}.{k}.bias")));
             }
         }
+        if arch.qk_norm {
+            for k in ["attn_q_norm", "attn_k_norm"] {
+                expected.push((k.into(), Some(l), format!("blk.{l}.{k}.weight")));
+            }
+        }
     }
     let mut missing = vec![];
     let mut weights = vec![];
@@ -144,30 +152,38 @@ pub fn build(g: &Gguf, ctx: u32) -> Result<Model, String> {
     let gl = |k: &str| WRef::Global(k.into());
     let ly = |k: &str| WRef::Layer(k.into());
     let bias = |k: &str| arch.qkv_bias.then(|| ly(&format!("{k}_bias")));
+    let n_kv_head = opt_u("attention.head_count_kv")?.unwrap_or(n_head);
+    let mut layer = vec![
+        Op::RmsNorm { out: id("attn_in"), x: id("x"), w: ly("attn_norm") },
+        Op::Linear { out: id("q"), x: id("attn_in"), w: ly("attn_q"), bias: bias("attn_q") },
+        Op::Linear { out: id("k"), x: id("attn_in"), w: ly("attn_k"), bias: bias("attn_k") },
+        Op::Linear { out: id("v"), x: id("attn_in"), w: ly("attn_v"), bias: bias("attn_v") },
+    ];
+    if arch.qk_norm {
+        layer.push(Op::HeadNorm { x: id("q"), heads: n_head, w: ly("attn_q_norm") });
+        layer.push(Op::HeadNorm { x: id("k"), heads: n_kv_head, w: ly("attn_k_norm") });
+    }
+    layer.extend([
+        Op::Rope { x: id("q"), heads: n_head },
+        Op::Rope { x: id("k"), heads: n_kv_head },
+        Op::KvStore { k: id("k"), v: id("v") },
+        Op::Attention { out: id("attn_out"), q: id("q") },
+        Op::Linear { out: id("attn_proj"), x: id("attn_out"), w: ly("attn_output"), bias: None },
+        Op::Add { acc: id("x"), x: id("attn_proj") },
+        Op::RmsNorm { out: id("ffn_in"), x: id("x"), w: ly("ffn_norm") },
+        Op::Linear { out: id("gate"), x: id("ffn_in"), w: ly("ffn_gate"), bias: None },
+        Op::Linear { out: id("up"), x: id("ffn_in"), w: ly("ffn_up"), bias: None },
+        Op::SwiGlu { gate: id("gate"), up: id("up") },
+        Op::Linear { out: id("ffn_out"), x: id("gate"), w: ly("ffn_down"), bias: None },
+        Op::Add { acc: id("x"), x: id("ffn_out") },
+    ]);
     Ok(Model {
         hp,
         weights,
         values,
         residual: id("x"),
         prologue: vec![Op::Embed { out: id("x"), table: gl("token_embd") }],
-        layer: vec![
-            Op::RmsNorm { out: id("attn_in"), x: id("x"), w: ly("attn_norm") },
-            Op::Linear { out: id("q"), x: id("attn_in"), w: ly("attn_q"), bias: bias("attn_q") },
-            Op::Linear { out: id("k"), x: id("attn_in"), w: ly("attn_k"), bias: bias("attn_k") },
-            Op::Linear { out: id("v"), x: id("attn_in"), w: ly("attn_v"), bias: bias("attn_v") },
-            Op::Rope { x: id("q"), heads: n_head },
-            Op::Rope { x: id("k"), heads: opt_u("attention.head_count_kv")?.unwrap_or(n_head) },
-            Op::KvStore { k: id("k"), v: id("v") },
-            Op::Attention { out: id("attn_out"), q: id("q") },
-            Op::Linear { out: id("attn_proj"), x: id("attn_out"), w: ly("attn_output"), bias: None },
-            Op::Add { acc: id("x"), x: id("attn_proj") },
-            Op::RmsNorm { out: id("ffn_in"), x: id("x"), w: ly("ffn_norm") },
-            Op::Linear { out: id("gate"), x: id("ffn_in"), w: ly("ffn_gate"), bias: None },
-            Op::Linear { out: id("up"), x: id("ffn_in"), w: ly("ffn_up"), bias: None },
-            Op::SwiGlu { gate: id("gate"), up: id("up") },
-            Op::Linear { out: id("ffn_out"), x: id("gate"), w: ly("ffn_down"), bias: None },
-            Op::Add { acc: id("x"), x: id("ffn_out") },
-        ],
+        layer,
         head: vec![
             Op::RmsNorm { out: id("head_in"), x: id("x"), w: gl("output_norm") },
             Op::Linear { out: id("logits"), x: id("head_in"), w: gl("output"), bias: None },
@@ -209,6 +225,19 @@ mod tests {
         assert_eq!(f.len(), 32);
         assert_eq!((f[0], f[31]), (1.0, 32.0)); // high frequencies kept, low ones scaled by factor 32
         assert_eq!((m.hp.n_layer, m.hp.dim, m.hp.n_kv_head, m.hp.vocab), (16, 2048, 8, 128256));
+    }
+
+    #[test]
+    fn qwen3_norms_each_head_of_q_and_k() {
+        let Some(g) = real("soprano-1.1-80m-f32.gguf") else { return eprintln!("skipped: model not found") };
+        let m = ggufc_ir::passes::run_all(build(&g, 512).unwrap()).unwrap();
+        assert_eq!(m.hp.rope_kind, RopeKind::Neox);
+        assert_eq!((m.hp.n_layer, m.hp.dim, m.hp.n_head, m.hp.n_kv_head, m.hp.head_dim, m.hp.vocab), (17, 512, 4, 1, 128, 8192));
+        let norms: Vec<String> = m.layer.iter().filter(|o| matches!(o, Op::HeadNorm { .. })).map(|o| m.op_text(o)).collect();
+        assert_eq!(norms, ["headnorm q heads=4 attn_q_norm[l]", "headnorm k heads=1 attn_k_norm[l]"]);
+        // the norms come before RoPE
+        let pos = |f: &dyn Fn(&Op) -> bool| m.layer.iter().position(f).unwrap();
+        assert!(pos(&|o| matches!(o, Op::HeadNorm { .. })) < pos(&|o| matches!(o, Op::Rope { .. })));
     }
 
     #[test]
