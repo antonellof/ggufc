@@ -6,7 +6,9 @@
 #   ram_base   DRAM starts at 0
 #   load_addr  2 MiB: config.txt kernel_address=0x200000 puts the image there
 #   ram_bytes  the first 960 MiB, below the GPU's share at the top of the first GiB
-# One core: the Pi firmware's stub parks the other cores on a spin table, not PSCI.
+# Cores: the Pi firmware's stub parks the other cores on a spin table (no PSCI); the image
+# releases them through it, so --cores 4 uses all four. Without PSCI there is no power
+# off: shutdown=1 halts after the answer.
 name = "raspi4"
 isa = []
 cc = "cc"

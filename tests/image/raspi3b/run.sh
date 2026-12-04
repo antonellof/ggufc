@@ -3,23 +3,28 @@
 # then the same question on the hosted build of the same directory; the ids and the
 # logits CRC must match. (No PSCI on the raspi machines: the script stops QEMU after
 # the answer.) MACHINE=raspi4b runs the Raspberry Pi 4 board profile targets/raspi4.toml
-# in QEMU's raspi4b instead (its UART is above the RAM the device tree gives).
-#   [MACHINE=raspi4b] tests/image/raspi3b/run.sh <model.gguf>
+# in QEMU's raspi4b instead (its UART is above the RAM the device tree gives); with
+# CORES=4 the image releases the other cores through the spin table (raspi4b-smp.dts),
+# as on the Pi's firmware.
+#   [MACHINE=raspi4b [CORES=4]] tests/image/raspi3b/run.sh <model.gguf>
 set -eu
 cd "$(dirname "$0")/../../.."
 H=tests/image/raspi3b
 MACHINE=${MACHINE:-raspi3b}
 PROFILE=$H/raspi3b-ns16550.toml
 [ "$MACHINE" = raspi4b ] && PROFILE=targets/raspi4.toml
-D=out/img-$MACHINE
+CORES=${CORES:-1}
+DTS=$H/raspi3b.dts
+[ "$CORES" -gt 1 ] && DTS=$H/raspi4b-smp.dts
+D=out/img-$MACHINE-c$CORES
 Q="What is the capital of France?"
 cargo build --release -q
-target/release/ggufc convert "$1" --target $PROFILE --ctx 256 -o $D >/dev/null
+target/release/ggufc convert "$1" --target $PROFILE --ctx 256 --cores $CORES -o $D >/dev/null
 make -s -C $D image FREESTANDING=1 all >/dev/null
-dtc -I dts -O dtb -o $D/raspi3b.dtb $H/raspi3b.dts
+dtc -I dts -O dtb -o $D/raspi3b.dtb $DTS
 log=$D/raspi3b-serial.txt
 : > $log
-qemu-system-aarch64 -M $MACHINE -nographic -serial null -serial file:$log -monitor none \
+qemu-system-aarch64 -M $MACHINE -accel tcg,thread=multi -nographic -serial null -serial file:$log -monitor none \
     -dtb $D/raspi3b.dtb -kernel $D/build/image/model.img -append "max_tokens=8 hash=1 prompt=$Q" &
 pid=$!
 i=0

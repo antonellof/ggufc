@@ -145,7 +145,20 @@ The capital of France is Paris. It is a city that has been a beacon of culture, 
 {"platform": "image", "n_prompt": 37, "n_gen": 64, ..., "first_token_ms_since_entry": 54.7, ...}
 ```
 
-Without `prompt=` it reads questions from the console. The console driver is PL011 or 16550 (`console = "ns16550@0x..."`), set by the profile.
+Without `prompt=` the image is a chat console: questions are typed on the serial line and form one conversation, with the KV cache keeping the earlier turns. `/reset` starts a new conversation and `/off` powers off. `tests/image/chat.sh` checks a whole conversation against the hosted build (`model -i`), bit for bit for every turn:
+
+```
+> My name is Ada and I live in Turin.
+Hello Ada! It's a pleasure to meet you. ...
+> What is my name?
+Your name is Ada.
+> In which country is my city?
+Your city is in Italy.
+> /reset
+[new conversation]
+```
+
+The console driver is PL011 or 16550 (`console = "ns16550@0x..."`), set by the profile.
 
 ### Booting with U-Boot
 
@@ -161,7 +174,7 @@ ggufc image out/smol4
 qemu-system-aarch64 -M virt -accel hvf -cpu host -smp 4 -m 1G -nographic -kernel out/smol4/build/image/model.img -append "prompt=Hi"
 ```
 
-Core 0 starts the other CPUs listed in the device tree with PSCI `CPU_ON`. Each one turns on its MMU with core 0's page tables and waits for work. If there are fewer CPUs than the model was built for, the image halts with a message. `make -C out/smol image-initrd` builds a 47 KB image without the weights: the boot loader passes `weights.bin` as the initrd, and the image checks its size and CRC-32 before reading any weight.
+Core 0 starts the other CPUs listed in the device tree with PSCI `CPU_ON`, or through the spin table when the device tree says so (the Raspberry Pi firmware has no PSCI). Each one turns on its MMU with core 0's page tables and waits for work. If there are fewer CPUs than the model was built for, the image halts with a message. `make -C out/smol image-initrd` builds a 47 KB image without the weights: the boot loader passes `weights.bin` as the initrd, and the image checks its size and CRC-32 before reading any weight.
 
 Measured on an Apple M5 Max with QEMU 11.1 + HVF, SmolLM2-135M Q8_0, ctx 2048, 128 tokens, median of 5 ([result file](bench/results/20261203T200631Z-image-img-qemu.json)):
 
@@ -195,7 +208,7 @@ Every unknown architecture, tensor or quantization is a hard error. The compiler
 | QEMU, booted as the kernel | `examples/qemu/run.sh model.gguf "question" [cores]` | Works: HVF on Apple silicon, KVM on arm64 Linux, TCG anywhere else (slow) |
 | QEMU through stock U-Boot | `tests/image/uboot.sh` (U-Boot loads `boot.scr`, then `booti`) | Works, bit identical to hosted |
 | RK3588 / RK3588S boards (Radxa Rock 5, Orange Pi 5, Radxa CM5, Turing RK1) | [`examples/rk3588`](examples/rk3588): profile `targets/rk3588.toml`. U-Boot runs `boot.scr` and boots the model with `booti`; the console is the debug UART at 1500000 baud | Same boot path works in QEMU. Not yet run on hardware |
-| Raspberry Pi 4 | [`examples/raspberry-pi`](examples/raspberry-pi): profile `targets/raspi4.toml`. The Pi firmware loads the model as its kernel; the console is the mini UART on GPIO 14/15 | Works and is bit identical to hosted in QEMU's `raspi4b`. Not yet run on a real Pi |
+| Raspberry Pi 4 | [`examples/raspberry-pi`](examples/raspberry-pi): profile `targets/raspi4.toml`. The Pi firmware loads the model as its kernel; all 4 cores start through the firmware's spin table; the console is the mini UART on GPIO 14/15 | Works and is bit identical to hosted in QEMU's `raspi4b` (1 and 4 cores). Not yet run on a real Pi |
 | Firecracker, Cloud Hypervisor, Unikraft (one microVM per model or agent) | Planned: a `microvm` platform, with the weights shared read-only across VMs | Not started |
 
 Ready-made generated projects for SmolLM2 and Qwen2.5 on each of these targets are in [`examples/prebuilt`](examples/prebuilt). Their `weights.bin` files and the board images are downloads in the [release](https://github.com/antonellof/ggufc/releases/tag/v0.1.0). For those you need only a C compiler and `make`; no Rust and no GGUF.

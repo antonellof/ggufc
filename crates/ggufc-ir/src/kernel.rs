@@ -202,6 +202,9 @@ pub struct KernelIr {
     /// Elements per arena (F32, I8, U16); set by `plan_memory`.
     pub arena: BTreeMap<Elem, u64>,
     pub weights_bytes: Option<u64>,
+    /// weights.bin is too large to link (`LINK_LIMIT`): the hosted build maps the file at
+    /// run time instead (M_WEIGHTS_EXTERNAL); set by `plan_weights`.
+    pub weights_external: bool,
     /// Byte offsets of the folded RoPE cos and sin tables in weights.bin (they are
     /// data like the weights, so they stay out of the code); set by `plan_weights`.
     pub rope_offsets: Option<(u64, u64)>,
@@ -545,6 +548,7 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
         bufs: lw.bufs,
         arena: BTreeMap::new(),
         weights_bytes: None,
+        weights_external: false,
         rope_offsets: None,
         tok: None,
         tok_offsets: vec![],
@@ -761,9 +765,15 @@ pub fn plan_weights(mut k: KernelIr) -> Result<KernelIr, String> {
             off += data.len() as u64;
         }
     }
-    k.weights_bytes = Some(off.div_ceil(al) * al);
+    let total = off.div_ceil(al) * al;
+    k.weights_bytes = Some(total);
+    k.weights_external = total >= LINK_LIMIT;
     Ok(k)
 }
+
+/// Largest weights.bin that `.incbin` links: assemblers keep a section's size in 32 bits
+/// (Apple's silently wraps it: a 4.95 GB file became 0.66 GB of data).
+pub const LINK_LIMIT: u64 = 1 << 32;
 
 /// Attaches the tokenizer (built by `tok::build`); its tables go into weights.bin.
 pub fn add_tokenizer(mut k: KernelIr, tok: crate::tok::TokIr) -> Result<KernelIr, String> {
@@ -829,7 +839,7 @@ impl KernelIr {
             let _ = writeln!(s, "  rope_cos F32:{}@{c} rope_sin F32:{}@{sn}", self.consts.rope_cos.len() * 4, self.consts.rope_sin.len() * 4);
         }
         if let Some(b) = self.weights_bytes {
-            let _ = writeln!(s, "  total {b} bytes");
+            let _ = writeln!(s, "  total {b} bytes{}", if self.weights_external { ", mapped at run time (over the link limit)" } else { "" });
         }
         for (title, calls) in [("prologue", &self.prologue), ("layer", &self.layer), ("head", &self.head)] {
             let _ = writeln!(s, "{title}");
@@ -1006,6 +1016,22 @@ mod tests {
         let tb = k.consts.rope_cos.len() as u64 * 4;
         assert!(c >= spans.last().unwrap().1 && c % 64 == 0 && sn % 64 == 0 && sn >= c + tb);
         assert!(k.weights_bytes.unwrap() >= sn + tb);
+        assert!(!k.weights_external);
+    }
+
+    #[test]
+    fn weights_at_the_link_limit_are_mapped_at_run_time() {
+        let mut k = full(q8(tiny(false)), Isa::Generic);
+        assert!(!k.weights_external);
+        let total = k.weights_bytes.unwrap();
+        // grow one plane so weights.bin lands exactly on the limit, then one byte under
+        k.weights[0].planes[0].bytes += LINK_LIMIT - total;
+        let at = plan_weights(k.clone()).unwrap();
+        assert!(at.weights_bytes.unwrap() >= LINK_LIMIT && at.weights_external);
+        assert!(at.dump().contains("mapped at run time"));
+        k.weights[0].planes[0].bytes -= 64 * 2;
+        let under = plan_weights(k).unwrap();
+        assert!(under.weights_bytes.unwrap() < LINK_LIMIT && !under.weights_external);
     }
 
     #[test]

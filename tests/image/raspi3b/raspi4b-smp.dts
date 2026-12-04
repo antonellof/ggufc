@@ -1,0 +1,23 @@
+/* Device tree for the raspi4b multicore test: RAM, /chosen (QEMU fills in bootargs from
+ * -append) and four Cortex-A72 CPUs released through the spin table at 0xd8 + 8 * n, as
+ * the Raspberry Pi firmware's stub (and QEMU's raspi boot code) provides. No PSCI. */
+/dts-v1/;
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+    memory@0 {
+        device_type = "memory";
+        reg = <0x0 0x3c000000>;
+    };
+    chosen {
+        bootargs = "";
+    };
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        cpu@0 { device_type = "cpu"; compatible = "arm,cortex-a72"; reg = <0>; enable-method = "spin-table"; cpu-release-addr = <0x0 0xd8>; };
+        cpu@1 { device_type = "cpu"; compatible = "arm,cortex-a72"; reg = <1>; enable-method = "spin-table"; cpu-release-addr = <0x0 0xe0>; };
+        cpu@2 { device_type = "cpu"; compatible = "arm,cortex-a72"; reg = <2>; enable-method = "spin-table"; cpu-release-addr = <0x0 0xe8>; };
+        cpu@3 { device_type = "cpu"; compatible = "arm,cortex-a72"; reg = <3>; enable-method = "spin-table"; cpu-release-addr = <0x0 0xf0>; };
+    };
+};

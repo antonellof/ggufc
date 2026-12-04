@@ -3,6 +3,9 @@
  * Entry: MMU off, x0 = physical address of the device tree, at EL2 or EL1.
  * m_secondary_entry: where PSCI CPU_ON starts the worker cores of a multicore model,
  * MMU off, x0 = the core index (the context id core 0 passed), at EL2 or EL1.
+ * m_spin_entry: where a spin table (Raspberry Pi firmware) releases a worker core, with
+ * no argument: it takes its index from m_spin_core, echoes it in m_spin_ack (MMU and
+ * caches off: straight to memory, core 0 cleans its lines) and joins the path above.
  * The only assembly besides weights.S. */
 
 /* EL2 -> EL1 (EL1 is AArch64, no timer, FP or SIMD traps, MMU off), then to label */
@@ -67,6 +70,17 @@ at_el1:
     bl      m_platform_main
 3:  wfe
     b       3b
+
+    .global m_spin_entry
+m_spin_entry:
+    adrp    x1, m_spin_core
+    add     x1, x1, :lo12:m_spin_core
+    ldr     x0, [x1]
+    adrp    x2, m_spin_ack
+    add     x2, x2, :lo12:m_spin_ack
+    str     x0, [x2]
+    dsb     sy
+    b       m_secondary_entry
 
     /* worker cores: own stack below __wstack_top, M_STACK_BYTES each, then C */
     .global m_secondary_entry

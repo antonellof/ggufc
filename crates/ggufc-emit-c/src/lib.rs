@@ -544,6 +544,10 @@ STRICT = -std=c99 -Wall -Wextra -Wpedantic -Werror -Wvla
 SRC = model.c model.h kernels_generic.c{neon}{sync} rt.h tokenizer.c unicode_flags.h
 FREESTANDING ?= 0
 
+# {wnote}
+WEXT = {wext}
+WOBJ = {wobj}
+
 ifeq ($(FREESTANDING),1)
 B = build/fs
 # No libc or libm headers or functions (rt.c provides the few used); the link check
@@ -570,30 +574,30 @@ $(B)/rt.o: rt.c rt.h
 
 $(B)/model.o: $(SRC)
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -c model.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -c model.c -o $@
 
 $(B)/main.o: main.c model.h
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) -c main.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(WEXT) -c main.c -o $@
 
-$(B)/model: $(B)/model.o $(B)/main.o $(B)/weights.o $(RT)
+$(B)/model: $(B)/model.o $(B)/main.o $(WOBJ) $(RT)
 	$(CC) -o $@ $^ {libs}
 
 $(B)/model_dump.o: $(SRC)
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) -DLOGITS_DUMP -c model.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -DLOGITS_DUMP -c model.c -o $@
 
 $(B)/main_dump.o: main.c model.h
 	@mkdir -p $(B)
-	$(CC) $(STRICT) $(CFLAGS) -DLOGITS_DUMP -c main.c -o $@
+	$(CC) $(STRICT) $(CFLAGS) $(WEXT) -DLOGITS_DUMP -c main.c -o $@
 
-$(B)/model_dump: $(B)/model_dump.o $(B)/main_dump.o $(B)/weights.o $(RT)
+$(B)/model_dump: $(B)/model_dump.o $(B)/main_dump.o $(WOBJ) $(RT)
 	$(CC) -o $@ $^ {libs}
 
 check-freestanding:
-	$(MAKE) FREESTANDING=1 build/fs/model.o build/fs/rt.o build/fs/weights.o
-	ld -r build/fs/model.o build/fs/rt.o build/fs/weights.o -o build/fs/libmodel.o
-	@u=$$(nm -u build/fs/libmodel.o); if [ -n "$$u" ]; then echo "undefined symbols:"; echo "$$u"; exit 1; fi
+	$(MAKE) FREESTANDING=1 build/fs/model.o build/fs/rt.o{wfs}
+	ld -r build/fs/model.o build/fs/rt.o{wfs} -o build/fs/libmodel.o
+	@u=$$(nm -u build/fs/libmodel.o{wfilter}); if [ -n "$$u" ]; then echo "undefined symbols:"; echo "$$u"; exit 1; fi
 	@echo "freestanding: build/fs/libmodel.o has no undefined symbols"
 
 clean:
@@ -610,6 +614,15 @@ clean:
         sync = if mc { " kernels_sync.c" } else { "" },
         libs = if mc { "-lm -lpthread" } else { "-lm" },
         image = info.image.as_ref().map(|i| image_make(i, k.cfg.cores)).unwrap_or_default(),
+        wnote = if k.weights_external {
+            "weights.bin is over the link limit: the programs map it at run time (next to build/, or $GGUFC_WEIGHTS)"
+        } else {
+            "weights.bin is linked into the programs (weights.S)"
+        },
+        wext = if k.weights_external { "-DM_WEIGHTS_EXTERNAL" } else { "" },
+        wobj = if k.weights_external { "" } else { "$(B)/weights.o" },
+        wfs = if k.weights_external { "" } else { " build/fs/weights.o" },
+        wfilter = if k.weights_external { " | grep -v m_weights_base" } else { "" },
     );
 
     let mut files = vec![

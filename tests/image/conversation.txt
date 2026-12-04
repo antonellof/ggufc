@@ -1,0 +1,6 @@
+My name is Ada and I live in Turin.
+What is my name?
+In which country is my city?
+/reset
+What is my name?
+Write one sentence about the sea.

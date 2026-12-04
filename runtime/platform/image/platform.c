@@ -9,7 +9,10 @@
  *   hash=1         after each answer print the generated ids and a CRC32 chained over
  *                  the logits of every step (compared bit for bit with the hosted build)
  *   prompt=TEXT    the question; must be last, takes the rest of the line. Without it
- *                  the image reads questions from the console, one per line.
+ *                  the image reads questions from the console, one per line, as one
+ *                  conversation (the KV cache keeps the turns; "/reset" starts over,
+ *                  a full context starts a new conversation;
+ *                  "/off" powers off through PSCI, or halts without it).
  *
  * Weights: linked into the image (weights.S), or with M_WEIGHTS_EXTERNAL loaded by the
  * boot loader as the initrd (QEMU -initrd, U-Boot booti <img> <initrd> <dtb>); then the
@@ -17,8 +20,11 @@
  * model.h and halts on a mismatch before any weight is read.
  *
  * Multicore models (M_CORES > 1): core 0 starts M_CORES - 1 more CPUs of the device
- * tree's /cpus with PSCI CPU_ON at m_secondary_entry (boot_aarch64.S); each enables the
- * MMU on core 0's tables and runs m_worker. The image halts if they do not come up.
+ * tree's /cpus, with PSCI CPU_ON at m_secondary_entry (boot_aarch64.S), or for a CPU
+ * whose enable-method is "spin-table" (Raspberry Pi firmware) by writing m_spin_entry
+ * to its cpu-release-addr; each enables the MMU on core 0's tables and runs m_worker.
+ * The image halts if they do not come up. shutdown=1 needs PSCI; without it the image
+ * halts after the answer.
  *
  * No heap, no recursion, no libc. Compiled with -mstrict-align (it runs before the MMU
  * is on). Constants M_RAM_BASE, M_UART_BASE come from the target profile. */
@@ -158,15 +164,22 @@ static int prefix(const char *s, const char *p) {
 }
 
 static char bootargs[1024];
-static int psci_smc;
+/* spin table hand-off with m_spin_entry (boot_aarch64.S, which always references them) */
+volatile uint64_t m_spin_core, m_spin_ack;
+static int psci_smc, has_psci;
 static uint64_t mem_base, mem_size, initrd_start, initrd_end;
 #define MAX_CPUS 16
 static uint64_t cpu_mpidr[MAX_CPUS]; /* reg of /cpus/cpu@*, device tree order */
+/* enable-method "spin-table": the address the firmware's parked core polls (Raspberry
+ * Pi firmware, QEMU raspi machines); 0: started with PSCI CPU_ON */
+static uint64_t cpu_release[MAX_CPUS];
 static int n_cpus;
 
 static int fdt_scan(const unsigned char *fdt) {
     uint32_t off_struct, off_strings, ac = 2, sc = 1, cpus_ac = 1, p;
     int depth = 0, in_chosen = 0, in_psci = 0, in_mem = 0, in_cpus = 0, in_cpu = 0;
+    int cur_reg = 0, cur_spin = 0;
+    uint64_t cur_mpidr = 0, cur_release = 0;
     if (!fdt || be32(fdt) != 0xd00dfeedu) return -1;
     off_struct = be32(fdt + 8);
     off_strings = be32(fdt + 12);
@@ -182,11 +195,20 @@ static int fdt_scan(const unsigned char *fdt) {
             depth++;
             in_chosen = depth == 2 && streq(name, "chosen");
             in_psci = depth == 2 && prefix(name, "psci");
+            if (in_psci) has_psci = 1;
             in_mem = depth == 2 && (streq(name, "memory") || prefix(name, "memory@")) && !mem_size;
             if (depth == 2) in_cpus = streq(name, "cpus");
-            if (depth == 3) in_cpu = in_cpus && prefix(name, "cpu@");
+            if (depth == 3) {
+                in_cpu = in_cpus && prefix(name, "cpu@");
+                cur_reg = cur_spin = 0;
+                cur_mpidr = cur_release = 0;
+            }
         } else if (tok == 2) { /* end node */
             if (depth == 2) in_cpus = 0;
+            if (depth == 3 && in_cpu && cur_reg && n_cpus < MAX_CPUS) { /* properties in any order */
+                cpu_mpidr[n_cpus] = cur_mpidr;
+                cpu_release[n_cpus++] = cur_spin ? cur_release : 0;
+            }
             if (depth == 3) in_cpu = 0;
             depth--;
             in_chosen = in_psci = in_mem = 0;
@@ -206,8 +228,12 @@ static int fdt_scan(const unsigned char *fdt) {
             if (in_chosen && streq(name, "linux,initrd-end")) initrd_end = cells(val, len == 8 ? 2 : 1);
             if (in_psci && streq(name, "method")) psci_smc = streq((const char *)val, "smc");
             if (in_cpus && depth == 2 && streq(name, "#address-cells")) cpus_ac = be32(val);
-            if (in_cpu && depth == 3 && streq(name, "reg") && len >= 4 * cpus_ac && n_cpus < MAX_CPUS)
-                cpu_mpidr[n_cpus++] = cells(val, cpus_ac);
+            if (in_cpu && depth == 3 && streq(name, "reg") && len >= 4 * cpus_ac) {
+                cur_mpidr = cells(val, cpus_ac);
+                cur_reg = 1;
+            }
+            if (in_cpu && depth == 3 && streq(name, "enable-method")) cur_spin = streq((const char *)val, "spin-table");
+            if (in_cpu && depth == 3 && streq(name, "cpu-release-addr")) cur_release = cells(val, len == 8 ? 2 : 1);
             if (in_mem && streq(name, "reg") && len >= 4 * (ac + sc)) {
                 mem_base = cells(val, ac);
                 mem_size = cells(val + 4 * ac, sc);
@@ -222,6 +248,7 @@ static int fdt_scan(const unsigned char *fdt) {
 /* ---- PSCI ---- */
 static void psci_system_off(void) {
     register uint64_t x0 __asm__("x0") = 0x84000008u;
+    if (!has_psci) return; /* no PSCI (Raspberry Pi firmware): the caller halts */
     if (psci_smc) {
         __asm__ volatile("smc #0" : "+r"(x0)::"memory");
     } else {
@@ -420,6 +447,35 @@ static int64_t psci_cpu_on(uint64_t mpidr, uint64_t entry, uint64_t context) {
     return (int64_t)x0;
 }
 
+/* Spin table: core 0 hands the index of the core it releases to m_spin_entry
+ * (boot_aarch64.S) through m_spin_core, and the core echoes it in m_spin_ack. The
+ * released core runs with the MMU and caches off, so both sides go to memory: clean
+ * (and invalidate) the lines by hand. One core at a time. */
+extern char m_spin_entry[];
+
+static void dc_civac(const volatile void *p) {
+    __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static int spin_release(uint64_t release_addr, int core) {
+    volatile uint64_t *rel = (volatile uint64_t *)(uintptr_t)release_addr;
+    uint64_t t0;
+    m_spin_ack = 0;
+    dc_civac(&m_spin_ack);
+    m_spin_core = (uint64_t)core;
+    dc_civac(&m_spin_core);
+    *rel = (uint64_t)(uintptr_t)m_spin_entry;
+    dc_civac(rel);
+    __asm__ volatile("sev" ::: "memory");
+    t0 = ticks();
+    for (;;) {
+        dc_civac(&m_spin_ack);
+        if (m_spin_ack == (uint64_t)core) return 0;
+        if (us(t0, ticks()) > 1000000u) return -1;
+    }
+}
+
 /* Workers: MMU on with core 0's tables, then the model's worker loop. */
 void m_platform_secondary(int core) {
     mmu_enable();
@@ -438,9 +494,13 @@ static int start_cores(void) {
     for (i = 0; i < n_cpus && core < M_CORES; i++) {
         int64_t rc;
         if (cpu_mpidr[i] == self) continue;
-        rc = psci_cpu_on(cpu_mpidr[i], (uint64_t)(uintptr_t)m_secondary_entry, (uint64_t)core);
+        if (cpu_release[i]) {
+            rc = spin_release(cpu_release[i], core);
+        } else {
+            rc = psci_cpu_on(cpu_mpidr[i], (uint64_t)(uintptr_t)m_secondary_entry, (uint64_t)core);
+        }
         if (rc != 0) {
-            puts_("ggufc: PSCI CPU_ON failed for cpu ");
+            puts_(cpu_release[i] ? "ggufc: spin table release failed for cpu " : "ggufc: PSCI CPU_ON failed for cpu ");
             put_u64(cpu_mpidr[i]);
             puts_("\n");
             return -1;
@@ -483,8 +543,14 @@ static uint64_t stack_used(void) {
     return (uint64_t)(__stack_top - (const char *)p);
 }
 
-static void answer(const char *question) {
+/* Console conversations: the KV cache keeps the turns so far (conv > 0); a new turn
+ * appends only the user turn and the assistant header. A one-shot prompt= starts fresh. */
+static int conv;
+
+static void answer(const char *question, int cont) {
     static char piece[256];
+    static int32_t end_ids[16];
+    int n_end;
 #if M_CHAT_TRIM
     static char tq[1024]; /* the template trims message content (jinja |trim) */
     {
@@ -503,12 +569,28 @@ static void answer(const char *question) {
     int n = 0, i, n_out = 0;
     uint64_t t0, t1, t2;
     t0 = ticks();
-    if (add(M_ROLE_DEFAULT_SYSTEM, 0, &n) || add(M_ROLE_USER, 0, &n) || add(-1, question, &n) || add(M_ROLE_END, 0, &n) ||
-        add(M_ROLE_ASSISTANT, 0, &n)) {
-        puts_("error: question too long\n");
-        return;
+    n_end = m_chat_prefix(M_ROLE_END, end_ids, 16);
+    if (n_end < 0) { /* cannot close the turn: no conversation */
+        n_end = 0;
+        cont = conv = 0;
     }
-    m_init(&ctx);
+    if (cont && conv) { /* continue: the new turn must fit with room for an answer */
+        if (add(M_ROLE_USER, 0, &n) || add(-1, question, &n) || add(M_ROLE_END, 0, &n) || add(M_ROLE_ASSISTANT, 0, &n) ||
+            ctx.pos + n + n_end + 16 > M_CTX) {
+            puts_("[context full: new conversation]\n");
+            conv = 0;
+            n = 0;
+        }
+    }
+    if (!(cont && conv)) {
+        if (add(M_ROLE_DEFAULT_SYSTEM, 0, &n) || add(M_ROLE_USER, 0, &n) || add(-1, question, &n) || add(M_ROLE_END, 0, &n) ||
+            add(M_ROLE_ASSISTANT, 0, &n)) {
+            puts_("error: question too long\n");
+            conv = 0;
+            return;
+        }
+        m_init(&ctx);
+    }
     if (m_eval(&ctx, ids, n, logits) != 0) {
         puts_("error: m_eval\n");
         return;
@@ -524,9 +606,11 @@ static void answer(const char *question) {
         if (tok == M_TOK_EOS || tok == M_TOK_EOT) break;
         k = m_detokenize(tok, piece, (int)sizeof piece);
         if (k > 0) putn(piece, k);
-        if (m_eval(&ctx, &tok, 1, logits) != 0) break;
+        if (ctx.pos + 1 + n_end > M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) break;
     }
     t2 = ticks();
+    /* close the assistant turn in the KV cache as the template writes it, for the next */
+    conv = cont && ctx.pos + n_end <= M_CTX && m_eval(&ctx, end_ids, n_end, logits) == 0;
     puts_("\n");
     if (hash_mode) {
         puts_("ids:");
@@ -656,10 +740,10 @@ void m_platform_main(const unsigned char *dtb, uint64_t entry_ticks) {
     puts_(" core\n");
 #endif
     if (prompt) {
-        answer(prompt);
+        answer(prompt, 0);
         if (shutdown_after) {
             psci_system_off();
-            puts_("ggufc: PSCI SYSTEM_OFF returned\n");
+            puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
         }
     }
     for (;;) { /* questions from the console */
@@ -676,6 +760,15 @@ void m_platform_main(const unsigned char *dtb, uint64_t entry_ticks) {
         }
         line[n] = 0;
         puts_("\n");
-        if (n) answer(line);
+        if (streq(line, "/reset")) {
+            conv = 0;
+            puts_("[new conversation]\n");
+        } else if (streq(line, "/off")) {
+            psci_system_off();
+            puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+            for (;;) __asm__ volatile("wfe");
+        } else if (n) {
+            answer(line, 1);
+        }
     }
 }

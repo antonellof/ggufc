@@ -4,14 +4,15 @@ The Pi's own firmware loads the compiled model as `kernel8.img` would be loaded,
 model answers on the serial console. There's no Linux and no SD card root filesystem.
 
 Status: the image boots and is bit identical to the hosted build in QEMU's `raspi4b`
-machine (`MACHINE=raspi4b tests/image/raspi3b/run.sh model.gguf`). **It has not yet run
-on a real Pi.** The Pi 4's Cortex-A72 has no dotprod, so the build uses the portable
-kernels on one core.
+machine, on 1 core and on 4 (`MACHINE=raspi4b CORES=4 tests/image/raspi3b/run.sh
+model.gguf`). **It has not yet run on a real Pi.** The Pi 4's Cortex-A72 has no dotprod,
+so the build uses the portable kernels. The image starts the other three cores through
+the firmware's spin table.
 
 ## Build
 
 ```sh
-ggufc convert smollm2-135m-instruct-q4_k_m.gguf --target targets/raspi4.toml --ctx 1024 -o out/pi4
+ggufc convert smollm2-135m-instruct-q4_k_m.gguf --target targets/raspi4.toml --ctx 1024 --cores 4 -o out/pi4
 ggufc image out/pi4            # out/pi4/build/image/model.img
 ```
 
@@ -32,7 +33,8 @@ Format the card's first partition as FAT32, then copy:
   ```
 
 - a `cmdline.txt` (one line): `max_tokens=128 prompt=What is the capital of France?`.
-  Leave it empty to type questions on the console instead.
+  Leave it empty to chat on the console instead. Each line is a turn of one
+  conversation; `/reset` starts over. There is no power-off without PSCI: `/off` halts.
 
 ## Console
 

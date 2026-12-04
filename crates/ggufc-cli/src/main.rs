@@ -250,6 +250,14 @@ fn convert(args: &[String]) -> Result<(), String> {
     }
     let out_dir = out_dir.expect("checked above");
 
+    if tgt.image.is_some() && k.weights_external {
+        return Err(format!(
+            "target {}: weights.bin is {} bytes, over the {} byte link limit; kernel images need smaller weights (quantize the model)",
+            tgt.name,
+            k.weights_bytes.unwrap_or(0),
+            ggufc_ir::kernel::LINK_LIMIT
+        ));
+    }
     if let (Some(img), Some(ram)) = (&tgt.image, tgt.ram_bytes) {
         // load offset + weights + model context + a stack per core; code and tables come on top
         let need = (img.load_addr - img.ram_base) + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + img.stack_bytes * u64::from(tgt.cores);

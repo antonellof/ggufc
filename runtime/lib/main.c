@@ -22,12 +22,17 @@
  *     Evaluates the first n_prompt ids as one m_eval call, then generates n_gen
  *     tokens greedily. Prints the generated ids, then one JSON line with timings.
  *
+ *   model -i [n_gen]   questions from stdin as one conversation (-I: plus ids and CRC)
  * LOGITS_DUMP build:
  *   model <ids-file> <n_prompt> <out.logits>
  *     Evaluates the first n_prompt ids as one m_eval call, then every remaining id
  *     one at a time (teacher forced). Writes float32 logits [n][M_VOCAB].
  *
  * Multicore builds (M_CORES > 1) start M_CORES - 1 worker threads first.
+ *
+ * M_WEIGHTS_EXTERNAL (weights.bin over the link limit, set in the Makefile): the program
+ * maps weights.bin read only, from $GGUFC_WEIGHTS or else next to the directory that
+ * holds the program (the generated directory), and checks its size and CRC-32 first.
  */
 #define _POSIX_C_SOURCE 200112L
 #include <stdio.h>
@@ -36,6 +41,59 @@
 #include <time.h>
 
 #include "model.h"
+
+#ifdef M_WEIGHTS_EXTERNAL
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+const unsigned char *m_weights_base;
+
+static void map_weights(const char *argv0) {
+    static char path[4096];
+    static uint32_t table[256];
+    const char *env = getenv("GGUFC_WEIGHTS");
+    const char *slash = strrchr(argv0, '/');
+    struct stat st;
+    uint32_t crc = 0xffffffffu;
+    size_t i;
+    int fd;
+    if (env) {
+        snprintf(path, sizeof path, "%s", env);
+    } else if (slash) {
+        snprintf(path, sizeof path, "%.*s/../weights.bin", (int)(slash - argv0), argv0);
+    } else {
+        snprintf(path, sizeof path, "../weights.bin");
+    }
+    fd = open(path, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st) != 0) {
+        fprintf(stderr, "cannot open %s (set GGUFC_WEIGHTS to the model's weights.bin)\n", path);
+        exit(1);
+    }
+    if ((unsigned long)st.st_size != M_WEIGHTS_BYTES) {
+        fprintf(stderr, "%s: %lu bytes, the model needs %lu\n", path, (unsigned long)st.st_size, M_WEIGHTS_BYTES);
+        exit(1);
+    }
+    m_weights_base = (const unsigned char *)mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if ((void *)m_weights_base == MAP_FAILED) {
+        fprintf(stderr, "cannot map %s\n", path);
+        exit(1);
+    }
+    for (i = 0; i < 256; i++) {
+        uint32_t c = (uint32_t)i;
+        int k;
+        for (k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        table[i] = c;
+    }
+    for (i = 0; i < (size_t)st.st_size; i++) crc = (crc >> 8) ^ table[(crc ^ m_weights_base[i]) & 0xffu];
+    if (~crc != M_WEIGHTS_CRC32) {
+        fprintf(stderr, "%s: CRC-32 %08x, the model needs %08x (another model's weights?)\n", path, (unsigned)~crc, (unsigned)M_WEIGHTS_CRC32);
+        exit(1);
+    }
+}
+#endif
 
 static m_ctx ctx;
 static int32_t ids[M_CTX];
@@ -229,6 +287,79 @@ static int run_chat(const char *question, int n_gen, int hash) {
             n, n_out, t1 - t0, n_out > 1 ? (n_out - 1) / ((t2 - t1) / 1e3) : 0.0, M_RAM_BYTES);
     return 0;
 }
+
+/* -i: questions from stdin, one per line, as one conversation: the KV cache keeps the
+ * turns, a new turn appends only the user turn and the assistant header, the end of
+ * turn piece closes each answer ("/reset" starts over, a full context starts a new
+ * conversation). -I: the same, then each turn's generated ids and logits CRC32, as the
+ * kernel image prints them for console questions with hash=1. */
+static int run_conversation(int n_gen, int hash) {
+    static float logits[M_VOCAB];
+    static char line[1 << 16];
+    static int32_t end_ids[16];
+    char piece[256];
+    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    int conv = 0;
+    const int n_end = m_chat_prefix(M_ROLE_END, end_ids, 16);
+    if (n_end < 0) {
+        fprintf(stderr, "cannot tokenize the end of turn piece\n");
+        return 1;
+    }
+    while (fgets(line, sizeof line, stdin)) {
+        uint32_t rng = 1, crc = 0;
+        int n = 0, i, n_out = 0;
+        size_t len = strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        if (!len) continue;
+        if (!strcmp(line, "/reset")) {
+            conv = 0;
+            printf("[new conversation]\n");
+            continue;
+        }
+        if (conv) {
+#if M_CHAT_TRIM
+            static char tq[1 << 16];
+            const char *q = trim(line, tq, (int)sizeof tq);
+#else
+            const char *q = line;
+#endif
+            if (add(M_ROLE_USER, 0, &n) || add(-1, q, &n) || add(M_ROLE_END, 0, &n) || add(M_ROLE_ASSISTANT, 0, &n) ||
+                ctx.pos + n + n_end + 16 > M_CTX) {
+                printf("[context full: new conversation]\n");
+                conv = 0;
+                n = 0;
+            }
+        }
+        if (!conv) {
+            if (build_chat(0, line, &n) < 0) {
+                fprintf(stderr, "question too long\n");
+                continue;
+            }
+            m_init(&ctx);
+        }
+        if (m_eval(&ctx, ids, n, logits) != 0) return 1;
+        for (i = 0; i < n_gen && n + i < M_CTX; i++) {
+            int32_t tok = m_sample(logits, &greedy, &rng);
+            int k;
+            if (hash) crc = crc32_update(crc, (const unsigned char *)logits, sizeof logits);
+            ids[n + i] = tok;
+            n_out++;
+            if (tok == M_TOK_EOS || tok == M_TOK_EOT) break;
+            k = m_detokenize(tok, piece, (int)sizeof piece);
+            if (k > 0) fwrite(piece, 1, (size_t)k, stdout);
+            if (ctx.pos + 1 + n_end > M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) break;
+        }
+        printf("\n");
+        if (hash) {
+            printf("ids:");
+            for (i = 0; i < n_out; i++) printf(" %d", (int)ids[n + i]);
+            printf("\nlogits_crc32: %08x\n", (unsigned)crc);
+        }
+        fflush(stdout);
+        conv = ctx.pos + n_end <= M_CTX && m_eval(&ctx, end_ids, n_end, logits) == 0;
+    }
+    return 0;
+}
 #endif
 
 #ifdef LOGITS_DUMP
@@ -244,12 +375,17 @@ void m_logits_hook(int32_t pos, const float *l) {
 #endif
 
 int main(int argc, char **argv) {
+#ifdef M_WEIGHTS_EXTERNAL
+    map_weights(argv[0]);
+#endif
     const double t0 = now_ms();
     start_workers();
     if (argc == 3 && argv[1][0] == '-' && (argv[1][1] == 't' || argv[1][1] == 'c') && !argv[1][2]) return run_cases(argv[2], argv[1][1] == 'c');
 #ifndef LOGITS_DUMP
     if (argc >= 3 && argv[1][0] == '-' && (argv[1][1] == 'p' || argv[1][1] == 'H') && !argv[1][2])
         return run_chat(argv[2], argc > 3 ? atoi(argv[3]) : 256, argv[1][1] == 'H');
+    if (argc >= 2 && argv[1][0] == '-' && (argv[1][1] == 'i' || argv[1][1] == 'I') && !argv[1][2])
+        return run_conversation(argc > 2 ? atoi(argv[2]) : 256, argv[1][1] == 'I');
 #endif
     if (argc < 4) {
         fprintf(stderr, "usage: %s -p|-H \"<question>\" [n_gen] | -t|-c <cases-file> | <ids-file> <n_prompt> <n_gen | out.logits>\n", argv[0]);
