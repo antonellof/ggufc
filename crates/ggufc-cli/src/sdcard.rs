@@ -67,7 +67,7 @@ fn short_name(name: &str, i: usize) -> [u8; 11] {
 }
 
 fn lfn_checksum(short: &[u8; 11]) -> u8 {
-    short.iter().fold(0u8, |s, &c| (s >> 1 | s << 7).wrapping_add(c))
+    short.iter().fold(0u8, |s, &c| s.rotate_right(1).wrapping_add(c))
 }
 
 /// Directory entries of one file: long name entries (last first) then the 8.3 entry.
