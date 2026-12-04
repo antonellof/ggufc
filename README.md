@@ -198,7 +198,7 @@ Every unknown architecture, tensor or quantization is a hard error. The compiler
 | Raspberry Pi 4 | [`examples/raspberry-pi`](examples/raspberry-pi): profile `targets/raspi4.toml`. The Pi firmware loads the model as its kernel; the console is the mini UART on GPIO 14/15 | Works and is bit identical to hosted in QEMU's `raspi4b`. Not yet run on a real Pi |
 | Firecracker, Cloud Hypervisor, Unikraft (one microVM per model or agent) | Planned: a `microvm` platform, with the weights shared read-only across VMs | Not started |
 
-Ready-made generated projects for SmolLM2 and Qwen2.5 on each of these targets are in [`examples/prebuilt`](examples/prebuilt). Their `weights.bin` files and the board images are downloads in the [release](https://github.com/antonellof/ggufc/releases/tag/examples-v1). For those you need only a C compiler and `make`; no Rust and no GGUF.
+Ready-made generated projects for SmolLM2 and Qwen2.5 on each of these targets are in [`examples/prebuilt`](examples/prebuilt). Their `weights.bin` files and the board images are downloads in the [release](https://github.com/antonellof/ggufc/releases/tag/v0.1.0). For those you need only a C compiler and `make`; no Rust and no GGUF.
 
 QEMU in one command, with 4 cores and SmolLM2-135M Q4_K_M:
 

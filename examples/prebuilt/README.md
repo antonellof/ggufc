@@ -25,11 +25,11 @@ RAM and the kernels it uses.
 of a file in git. It's the same file for every target of a model:
 
 ```sh
-curl -L -o examples/prebuilt/smollm2-135m-q4_k_m-arm64/weights.bin https://github.com/antonellof/ggufc/releases/download/examples-v1/smollm2-135m-q4_k_m-weights.bin
-curl -L -o examples/prebuilt/qwen2.5-0.5b-q4_k_m-arm64/weights.bin https://github.com/antonellof/ggufc/releases/download/examples-v1/qwen2.5-0.5b-q4_k_m-weights.bin
+curl -L -o examples/prebuilt/smollm2-135m-q4_k_m-arm64/weights.bin https://github.com/antonellof/ggufc/releases/download/v0.1.0/smollm2-135m-q4_k_m-weights.bin
+curl -L -o examples/prebuilt/qwen2.5-0.5b-q4_k_m-arm64/weights.bin https://github.com/antonellof/ggufc/releases/download/v0.1.0/qwen2.5-0.5b-q4_k_m-weights.bin
 ```
 
-Or with the GitHub CLI: `gh release download examples-v1 --repo antonellof/ggufc -p 'smollm2-*-weights.bin'`.
+Or with the GitHub CLI: `gh release download v0.1.0 --repo antonellof/ggufc -p 'smollm2-*-weights.bin'`.
 
 Copy it into every directory of that model you use. `model.h` holds its CRC-32 and the
 release holds `SHA256SUMS`. You can also rebuild it byte for byte with `ggufc convert`
