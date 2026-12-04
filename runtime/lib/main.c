@@ -56,6 +56,13 @@
 
 #include "model.h"
 
+/* text to speech: this model's own (a TTS model), or the voice/ model of a chat +
+ * voice build (M_SAY_SUB) */
+#if (defined(M_VOICE) && defined(M_TOK_TTS_TEXT)) || defined(M_SAY_SUB)
+#define M_SAY 1
+#include "say.h"
+#endif
+
 #ifdef M_WEIGHTS_EXTERNAL
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -561,6 +568,128 @@ static int tui_stop_requested(void) {
     return stop;
 }
 
+#if defined(M_SAY) && !defined(LOGITS_DUMP)
+static void put_le(FILE *f, uint32_t v, int n) {
+    for (int i = 0; i < n; i++) fputc((int)((v >> (8 * i)) & 0xffu), f);
+}
+
+/* Appends n float samples to f as 16 bit PCM (clamped). */
+static long put_pcm(FILE *f, const float *pcm, int n) {
+    for (int i = 0; i < n; i++) {
+        float x = pcm[i] * 32767.0f;
+        x = x > 32767.0f ? 32767.0f : (x < -32768.0f ? -32768.0f : x);
+        put_le(f, (uint32_t)(int32_t)(x < 0.0f ? x - 0.5f : x + 0.5f), 2);
+    }
+    return n;
+}
+
+static void wav_header(FILE *f, long samples) {
+    const uint32_t data = (uint32_t)samples * 2u;
+    fwrite("RIFF", 1, 4, f);
+    put_le(f, 36u + data, 4);
+    fwrite("WAVEfmt ", 1, 8, f);
+    put_le(f, 16, 4);
+    put_le(f, 1, 2); /* PCM */
+    put_le(f, 1, 2); /* mono */
+    put_le(f, SAY_RATE, 4);
+    put_le(f, SAY_RATE * 2u, 4);
+    put_le(f, 2, 2);
+    put_le(f, 16, 2);
+    fwrite("data", 1, 4, f);
+    put_le(f, data, 4);
+}
+
+static double say_first_ms;
+
+/* Speaks text into f (16 bit PCM); returns the samples written, or -1. */
+static long say_to(FILE *f, const char *text, double t0) {
+    static float pcm[SAY_MAX_PCM];
+    long total = 0;
+    int done = 0, k;
+    if (say_begin(text) != 0) return -1;
+    while (!done) {
+        if ((k = say_step(pcm, SAY_MAX_PCM, &done)) < 0) return -1;
+        if (k > 0 && say_first_ms < 0.0) say_first_ms = now_ms() - t0;
+        total += put_pcm(f, pcm, k);
+    }
+    return total;
+}
+
+/* -s / -S: text to speech into a WAV file, streamed: audio is written while tokens are
+ * still generated. */
+static int run_say(const char *text, const char *out_path, int show_ids) {
+    const int32_t *gen;
+    FILE *out = fopen(out_path, "wb");
+    if (!out) {
+        fprintf(stderr, "cannot open %s\n", out_path);
+        return 1;
+    }
+    wav_header(out, 0);
+    say_first_ms = -1.0;
+    const double t0 = now_ms();
+    const long total = say_to(out, text, t0);
+    const double t1 = now_ms();
+    if (total < 0) {
+        fprintf(stderr, "text to speech failed (text too long?)\n");
+        return 1;
+    }
+    fseek(out, 0, SEEK_SET);
+    wav_header(out, total);
+    fclose(out);
+    const int n_gen = say_ids(&gen);
+    if (show_ids) {
+        printf("ids:");
+        for (int i = 0; i < n_gen; i++) printf(" %d", (int)gen[i]);
+        printf("\n");
+    }
+    fprintf(stderr, "{\"n_gen\": %d, \"samples\": %ld, \"audio_s\": %.3f, \"first_audio_ms\": %.3f, \"total_ms\": %.3f, \"realtime_factor\": %.2f}\n", n_gen, total,
+            (double)total / SAY_RATE, say_first_ms, t1 - t0, ((double)total / SAY_RATE) / ((t1 - t0) / 1e3));
+    return 0;
+}
+
+/* The chat's speech: text is split into sentences (Soprano speaks one at a time), all
+ * spoken into one WAV file, then played with $GGUFC_PLAY (default afplay on macOS,
+ * aplay elsewhere). */
+static int speak(const char *text) {
+    static char wav[512], cmd[1200], sent[1024];
+    const char *tmp = getenv("TMPDIR"), *play = getenv("GGUFC_PLAY");
+    long total = 0;
+    int n = 0;
+    snprintf(wav, sizeof wav, "%s/ggufc-say.wav", tmp && *tmp ? tmp : "/tmp");
+    FILE *f = fopen(wav, "wb");
+    if (!f) return -1;
+    wav_header(f, 0);
+    say_first_ms = -1.0;
+    for (const char *p = text;; p++) {
+        const int end = !*p || ((*p == '.' || *p == '!' || *p == '?' || *p == ':' || *p == ';') && (!p[1] || p[1] == ' ' || p[1] == '\n')) ||
+                        *p == '\n' || n == (int)sizeof sent - 2;
+        if (*p && *p != '\n' && !(n == 0 && *p == ' ')) sent[n++] = *p;
+        if (end && n > 0) {
+            int letters = 0;
+            sent[n] = 0;
+            for (int i = 0; i < n; i++) letters += (sent[i] >= 'a' && sent[i] <= 'z') || (sent[i] >= 'A' && sent[i] <= 'Z') || (sent[i] >= '0' && sent[i] <= '9');
+            if (letters > 0) {
+                const long k = say_to(f, sent, now_ms());
+                if (k > 0) total += k;
+            }
+            n = 0;
+        }
+        if (!*p) break;
+    }
+    fseek(f, 0, SEEK_SET);
+    wav_header(f, total);
+    fclose(f);
+    if (total == 0) return 0;
+#ifdef __APPLE__
+    if (!play) play = "afplay";
+#else
+    if (!play) play = "aplay -q";
+#endif
+    snprintf(cmd, sizeof cmd, "%s '%s' >/dev/null 2>&1", play, wav);
+    return system(cmd) == 0 ? 0 : -1;
+}
+#endif
+
 static void tui_put_answer(const char *s, int n) {
     int i;
     for (i = 0; i < n; i++) { /* raw mode: the terminal does not add \r */
@@ -577,6 +706,10 @@ static int run_tui(void) {
     char piece[256];
     const m_sample_cfg greedy = {0.0f, 1, 1.0f};
     int conv = 0, turns = 0;
+#ifdef M_SAY
+    static char answer[8192];
+    int voice_on = 0, n_ans;
+#endif
     const int n_end = m_chat_prefix(M_ROLE_END, end_ids, 16);
     if (n_end < 0) {
         fprintf(stderr, "cannot tokenize the end of turn piece\n");
@@ -595,9 +728,25 @@ static int run_tui(void) {
         if (!strcmp(line, "/quit") || !strcmp(line, "/exit")) break;
         if (!strcmp(line, "/help")) {
             printf("\x1b[2m/reset  new conversation\r\n/stats  context and memory\r\n/quit   leave (or Ctrl-D)\r\n"
+#ifdef M_SAY
+                   "/say <text>  speak the text\r\n/voice  speak every answer (on/off)\r\n"
+#endif
                    "keys: arrows, Up/Down history, Ctrl-A/E start/end, Ctrl-U/W delete, Ctrl-L clear, Esc stop answer\x1b[0m\r\n");
             continue;
         }
+#ifdef M_SAY
+        if (!strncmp(line, "/say ", 5)) {
+            const double ts = now_ms();
+            if (speak(line + 5) != 0) printf("\x1b[31mcould not speak (set GGUFC_PLAY to a WAV player)\x1b[0m\r\n");
+            printf("\x1b[2m[spoken, first audio %.0f ms, %.1f s in all]\x1b[0m\r\n", say_first_ms, (now_ms() - ts) / 1e3);
+            continue;
+        }
+        if (!strcmp(line, "/voice")) {
+            voice_on = !voice_on;
+            printf("\x1b[2m[voice %s: answers are %s]\x1b[0m\r\n", voice_on ? "on" : "off", voice_on ? "spoken" : "not spoken");
+            continue;
+        }
+#endif
         if (!strcmp(line, "/reset")) {
             conv = turns = 0;
             printf("\x1b[2m[new conversation]\x1b[0m\r\n");
@@ -632,6 +781,9 @@ static int run_tui(void) {
         t0 = now_ms();
         if (m_eval(&ctx, ids, n, logits) != 0) return 1;
         t1 = now_ms();
+#ifdef M_SAY
+        n_ans = 0;
+#endif
         for (i = 0; n + i < M_CTX; i++) {
             int32_t tok = m_sample(logits, &greedy, &rng);
             int k;
@@ -640,6 +792,12 @@ static int run_tui(void) {
             n_out++;
             k = m_detokenize(tok, piece, (int)sizeof piece);
             if (k > 0) tui_put_answer(piece, k);
+#ifdef M_SAY
+            if (k > 0 && n_ans + k < (int)sizeof answer) {
+                memcpy(answer + n_ans, piece, (size_t)k);
+                n_ans += k;
+            }
+#endif
             if (tui_stop_requested()) {
                 stopped = 1;
                 break;
@@ -653,6 +811,12 @@ static int run_tui(void) {
                stopped ? "[stopped] " : "", n_out, n_out > 1 ? (n_out - 1) / ((t2 - t1) / 1e3) : 0.0, t1 - t0,
                (int)ctx.pos, M_CTX);
         fflush(stdout);
+#ifdef M_SAY
+        if (voice_on && !stopped) {
+            answer[n_ans] = 0;
+            if (speak(answer) != 0) printf("\x1b[31mcould not speak (set GGUFC_PLAY to a WAV player)\x1b[0m\r\n");
+        }
+#endif
     }
     tui_raw_off();
     printf("\r\n");
@@ -693,96 +857,6 @@ static int run_voice(const char *in_path, const char *out_path) {
 }
 #endif
 
-#if defined(M_VOICE) && defined(M_TOK_TTS_TEXT) && !defined(LOGITS_DUMP)
-static void put_le(FILE *f, uint32_t v, int n) {
-    for (int i = 0; i < n; i++) fputc((int)((v >> (8 * i)) & 0xffu), f);
-}
-
-/* Appends n float samples to f as 16 bit PCM (clamped). */
-static long put_pcm(FILE *f, const float *pcm, int n) {
-    for (int i = 0; i < n; i++) {
-        float x = pcm[i] * 32767.0f;
-        x = x > 32767.0f ? 32767.0f : (x < -32768.0f ? -32768.0f : x);
-        put_le(f, (uint32_t)(int32_t)(x < 0.0f ? x - 0.5f : x + 0.5f), 2);
-    }
-    return n;
-}
-
-static void wav_header(FILE *f, long samples) {
-    const uint32_t data = (uint32_t)samples * 2u;
-    fwrite("RIFF", 1, 4, f);
-    put_le(f, 36u + data, 4);
-    fwrite("WAVEfmt ", 1, 8, f);
-    put_le(f, 16, 4);
-    put_le(f, 1, 2); /* PCM */
-    put_le(f, 1, 2); /* mono */
-    put_le(f, M_VOICE_RATE, 4);
-    put_le(f, M_VOICE_RATE * 2u, 4);
-    put_le(f, 2, 2);
-    put_le(f, 16, 2);
-    fwrite("data", 1, 4, f);
-    put_le(f, data, 4);
-}
-
-/* -s / -S: text to speech into a WAV file, streamed: audio is written while tokens are
- * still generated. */
-static int run_say(const char *text, const char *out_path, int show_ids) {
-    static float logits[M_VOCAB], h[M_DIM], pcm[M_VOICE_MAX_PUSH > M_VOICE_MAX_END ? M_VOICE_MAX_PUSH : M_VOICE_MAX_END];
-    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
-    uint32_t rng = 1;
-    long total = 0;
-    int n_gen = 0, k;
-    double t_first = -1.0;
-    FILE *out = fopen(out_path, "wb");
-    if (!out) {
-        fprintf(stderr, "cannot open %s\n", out_path);
-        return 1;
-    }
-    wav_header(out, 0);
-    const double t0 = now_ms();
-    ids[0] = M_TOK_EOS;
-    ids[1] = M_TOK_TTS_TEXT;
-    const int nt = m_tokenize(text, ids + 2, M_CTX - 3);
-    if (nt < 0) {
-        fprintf(stderr, "text too long\n");
-        return 1;
-    }
-    const int n = nt + 3;
-    ids[n - 1] = M_TOK_TTS_START;
-    m_init(&ctx);
-    m_voice_init(&voice);
-    if (m_eval(&ctx, ids, n, logits) != 0) return 1;
-    while (n + n_gen < M_CTX) {
-        const int32_t tok = m_sample(logits, &greedy, &rng);
-        ids[n + n_gen++] = tok;
-        if (tok == M_TOK_EOS) break;
-        /* the hidden state that predicted a speech token is one decoder frame */
-        if (m_hidden(&ctx, h) != M_DIM || (k = m_voice_push(&voice, h, pcm, (int)(sizeof pcm / sizeof pcm[0]))) < 0) return 1;
-        if (k > 0 && t_first < 0.0) t_first = now_ms() - t0;
-        total += put_pcm(out, pcm, k);
-        if (m_eval(&ctx, &tok, 1, logits) != 0) return 1;
-    }
-    k = m_voice_end(&voice, pcm, (int)(sizeof pcm / sizeof pcm[0]));
-    if (k < 0) {
-        fprintf(stderr, "too little speech generated\n");
-        return 1;
-    }
-    if (t_first < 0.0) t_first = now_ms() - t0;
-    total += put_pcm(out, pcm, k);
-    const double t1 = now_ms();
-    fseek(out, 0, SEEK_SET);
-    wav_header(out, total);
-    fclose(out);
-    if (show_ids) {
-        printf("ids:");
-        for (int i = 0; i < n_gen; i++) printf(" %d", (int)ids[n + i]);
-        printf("\n");
-    }
-    fprintf(stderr, "{\"n_prompt\": %d, \"n_gen\": %d, \"samples\": %ld, \"audio_s\": %.3f, \"first_audio_ms\": %.3f, \"total_ms\": %.3f, \"realtime_factor\": %.2f}\n", n, n_gen,
-            total, (double)total / M_VOICE_RATE, t_first, t1 - t0, ((double)total / M_VOICE_RATE) / ((t1 - t0) / 1e3));
-    return 0;
-}
-#endif
 
 #ifdef LOGITS_DUMP
 static FILE *dump_file, *hidden_file;
@@ -827,7 +901,7 @@ int main(int argc, char **argv) {
 #if defined(M_VOICE) && !defined(LOGITS_DUMP)
     if (argc == 4 && strcmp(argv[1], "-V") == 0) return run_voice(argv[2], argv[3]);
 #endif
-#if defined(M_VOICE) && defined(M_TOK_TTS_TEXT) && !defined(LOGITS_DUMP)
+#if defined(M_SAY) && !defined(LOGITS_DUMP)
     if (argc == 4 && (strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "-S") == 0)) return run_say(argv[2], argv[3], argv[1][1] == 'S');
 #endif
 #ifndef LOGITS_DUMP
