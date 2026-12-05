@@ -63,6 +63,24 @@
 #include "say.h"
 #endif
 
+/* speech in: this model's own audio encoder (a speech recognizer), or the hear/ model of
+ * a voice agent build (M_LISTEN_SUB) */
+#ifdef M_LISTEN_SUB
+#include "listen.h"
+#define AUD_RATE LISTEN_RATE
+#define AUD_MAX LISTEN_MAX_SAMPLES
+#elif defined(M_HEAR)
+#define AUD_RATE M_HEAR_RATE
+#define AUD_MAX M_HEAR_MAX_SAMPLES
+#endif
+#if defined(AUD_RATE) && !defined(LOGITS_DUMP)
+static float hear_pcm[AUD_MAX];
+static int read_audio(const char *path);
+#endif
+#if defined(M_LISTEN_SUB) && !defined(LOGITS_DUMP)
+static int record(int s);
+#endif
+
 #ifdef M_WEIGHTS_EXTERNAL
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -731,6 +749,9 @@ static int run_tui(void) {
 #ifdef M_SAY
                    "/say <text>  speak the text\r\n/voice  speak every answer (on/off)\r\n"
 #endif
+#ifdef M_LISTEN_SUB
+                   "/listen [s]  ask by voice: record s seconds (default 5) with $GGUFC_REC\r\n/hear <file>  ask with a recording (WAV or raw float32, 16 kHz mono)\r\n"
+#endif
                    "keys: arrows, Up/Down history, Ctrl-A/E start/end, Ctrl-U/W delete, Ctrl-L clear, Esc stop answer\x1b[0m\r\n");
             continue;
         }
@@ -745,6 +766,29 @@ static int run_tui(void) {
             voice_on = !voice_on;
             printf("\x1b[2m[voice %s: answers are %s]\x1b[0m\r\n", voice_on ? "on" : "off", voice_on ? "spoken" : "not spoken");
             continue;
+        }
+#endif
+#ifdef M_LISTEN_SUB
+        if (!strcmp(line, "/listen") || !strncmp(line, "/listen ", 8) || !strncmp(line, "/hear ", 6)) {
+            const int file = line[1] == 'h';
+            int na;
+            double ts;
+            if (!file) {
+                printf("\x1b[2m[listening %d s]\x1b[0m\r\n", line[7] ? atoi(line + 8) : 5);
+                fflush(stdout);
+            }
+            na = file ? read_audio(line + 6) : record(line[7] ? atoi(line + 8) : 5);
+            if (na <= 0) {
+                printf("\x1b[31m%s\x1b[0m\r\n", file ? "cannot read the recording" : "recording failed (set GGUFC_REC to a recorder command, see /help)");
+                continue;
+            }
+            ts = now_ms();
+            if (listen_text(hear_pcm, na, line, (int)sizeof line) <= 0) {
+                printf("\x1b[2m[nothing heard]\x1b[0m\r\n");
+                continue;
+            }
+            /* the transcript is the question */
+            printf("\x1b[1;36m>\x1b[0m %s\r\n\x1b[2m[heard %.1f s of audio in %.0f ms]\x1b[0m\r\n", line, (double)na / AUD_RATE, now_ms() - ts);
         }
 #endif
         if (!strcmp(line, "/reset")) {
@@ -892,10 +936,7 @@ static int check_hidden(int rc) {
 }
 #endif
 
-#if defined(M_HEAR) && !defined(LOGITS_DUMP)
-static float hear_pcm[M_HEAR_MAX_SAMPLES], hear_embd[(long)M_HEAR_MAX_ROWS * M_DIM];
-static m_hear hear_state;
-
+#if defined(AUD_RATE) && !defined(LOGITS_DUMP)
 static uint32_t get_le(const unsigned char *p, int n) {
     uint32_t v = 0;
     for (int i = n - 1; i >= 0; i--) v = (v << 8) | p[i];
@@ -915,7 +956,7 @@ static int read_audio(const char *path) {
     const int wav = l > 4 && strcmp(path + l - 4, ".wav") == 0;
     int n = 0;
     if (!wav) {
-        n = (int)fread(hear_pcm, sizeof(float), M_HEAR_MAX_SAMPLES, f);
+        n = (int)fread(hear_pcm, sizeof(float), AUD_MAX, f);
     } else if (fread(hd, 1, 12, f) == 12 && memcmp(hd, "RIFF", 4) == 0 && memcmp(hd + 8, "WAVE", 4) == 0) {
         unsigned fmt = 0, ch = 0, rate = 0, bits = 0;
         unsigned char c[8];
@@ -927,12 +968,12 @@ static int read_audio(const char *path) {
                 fmt = get_le(b, 2), ch = get_le(b + 2, 2), rate = get_le(b + 4, 4), bits = get_le(b + 14, 2);
                 fseek(f, (long)(len - 16 + (len & 1)), SEEK_CUR);
             } else if (memcmp(c, "data", 4) == 0) {
-                if (ch != 1 || rate != M_HEAR_RATE || !((fmt == 1 && bits == 16) || (fmt == 3 && bits == 32))) {
-                    fprintf(stderr, "%s: need mono %d Hz 16-bit PCM or float WAV (e.g. ffmpeg -i in -ar %d -ac 1 out.wav)\n", path, M_HEAR_RATE, M_HEAR_RATE);
+                if (ch != 1 || rate != AUD_RATE || !((fmt == 1 && bits == 16) || (fmt == 3 && bits == 32))) {
+                    fprintf(stderr, "%s: need mono %d Hz 16-bit PCM or float WAV (e.g. ffmpeg -i in -ar %d -ac 1 out.wav)\n", path, AUD_RATE, AUD_RATE);
                     fclose(f);
                     return -1;
                 }
-                for (uint32_t i = 0; i < len / (bits / 8) && n < M_HEAR_MAX_SAMPLES; i++) {
+                for (uint32_t i = 0; i < len / (bits / 8) && n < AUD_MAX; i++) {
                     unsigned char b[4];
                     if (fread(b, 1, bits / 8, f) != bits / 8) break;
                     if (bits == 16) {
@@ -953,9 +994,52 @@ static int read_audio(const char *path) {
         fprintf(stderr, "%s: no audio\n", path);
         return -1;
     }
-    if (n == M_HEAR_MAX_SAMPLES) fprintf(stderr, "%s: only the first %d s are used\n", path, M_HEAR_MAX_SAMPLES / M_HEAR_RATE);
+    if (n == AUD_MAX) fprintf(stderr, "%s: only the first %d s are used\n", path, AUD_MAX / AUD_RATE);
     return n;
 }
+#endif
+
+#if defined(M_LISTEN_SUB) && !defined(LOGITS_DUMP)
+/* Records s seconds of the microphone with $GGUFC_REC (a command with one %d for the
+ * seconds that writes float32 mono AUD_RATE samples to stdout; default ffmpeg on macOS,
+ * arecord elsewhere) into hear_pcm; the sample count, or -1. */
+static int record(int s) {
+    static char cmd[1024];
+    const char *rec = getenv("GGUFC_REC");
+#ifdef __APPLE__
+    if (!rec) rec = "ffmpeg -loglevel error -f avfoundation -i :0 -t %d -ar 16000 -ac 1 -f f32le -";
+#else
+    if (!rec) rec = "arecord -q -f FLOAT_LE -r 16000 -c 1 -t raw -d %d";
+#endif
+    if (s <= 0 || s > AUD_MAX / AUD_RATE) s = AUD_MAX / AUD_RATE;
+    snprintf(cmd, sizeof cmd, rec, s);
+    FILE *f = popen(cmd, "r");
+    if (!f) return -1;
+    const int n = (int)fread(hear_pcm, sizeof(float), (size_t)s * AUD_RATE, f);
+    return pclose(f) == 0 && n > 0 ? n : -1;
+}
+
+/* -L audio: what the voice agent's recognizer hears: its ids, then the text. */
+static int run_listen(const char *path) {
+    static char text[4096];
+    const int32_t *g;
+    const int n = read_audio(path);
+    if (n < 0) return 1;
+    if (listen_text(hear_pcm, n, text, (int)sizeof text) < 0) {
+        fprintf(stderr, "speech input failed\n");
+        return 1;
+    }
+    const int ng = listen_ids(&g);
+    printf("heard_ids:");
+    for (int i = 0; i < ng; i++) printf(" %d", (int)g[i]);
+    printf("\nheard: %s\n", text);
+    return 0;
+}
+#endif
+
+#if defined(M_HEAR) && !defined(LOGITS_DUMP)
+static float hear_embd[(long)M_HEAR_MAX_ROWS * M_DIM];
+static m_hear hear_state;
 
 /* -A audio out.embd: the audio embeddings (float32 rows of M_DIM) */
 static int run_hear_dump(const char *in, const char *out) {
@@ -1089,6 +1173,9 @@ int main(int argc, char **argv) {
 #ifdef M_HEAR
     if (argc == 4 && strcmp(argv[1], "-A") == 0) return run_hear_dump(argv[2], argv[3]);
     if (argc >= 3 && (strcmp(argv[1], "-a") == 0 || strcmp(argv[1], "-ai") == 0)) return run_transcribe(argv[2], argc > 3 ? atoi(argv[3]) : 512, argv[1][2] == 'i');
+#endif
+#ifdef M_LISTEN_SUB
+    if (argc == 3 && strcmp(argv[1], "-L") == 0) return run_listen(argv[2]);
 #endif
     if (argc >= 3 && argv[1][0] == '-' && (argv[1][1] == 'p' || argv[1][1] == 'H') && !argv[1][2])
         return run_chat(argv[2], argc > 3 ? atoi(argv[3]) : 256, argv[1][1] == 'H');

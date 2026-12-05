@@ -17,6 +17,7 @@ const USAGE: &str = "usage:
   ggufc convert <model.gguf> --target <profile.toml> --ctx <n> -o <dir> [--cores <n>] [--dump-ir <pass>]
                 [--mmproj <decoder.gguf> [--voice-chunk <rows>]] [--mmproj <encoder.gguf> [--hear-max-s <s>]]
                 [--voice <tts.gguf> --mmproj <decoder.gguf> [--voice-ctx <n>]]
+                [--hear <asr.gguf> --hear-mmproj <encoder.gguf> [--hear-ctx <n>] [--hear-max-s <s>]]
       --mmproj adds the speech decoder of a TTS model (Soprano's mmproj GGUF):
       m_voice_* turns the model's hidden states into PCM; --voice-chunk <rows>
       (default 32, a multiple of 4) trades first-audio latency for speed
@@ -25,6 +26,9 @@ const USAGE: &str = "usage:
       bounds the input
       --voice adds a TTS model next to the chat model (in <dir>/voice, names tts_*):
       the demo speaks with /say and /voice
+      --hear adds a speech recognizer next to the chat model (in <dir>/hear, names
+      asr_*; --hear-ctx default 512, --hear-max-s default 15): the demo and the image
+      take a spoken question with /listen (with --voice too: a voice agent)
       --cores overrides the profile's cores (matmuls split over n cores)
   ggufc build   <dir> [--dump] [--freestanding]
   ggufc verify  <dir> --tag f32|q8_0|q4_k_m [--ref <refdir>] [--json <file>] [--freestanding]
@@ -208,7 +212,7 @@ fn opts(args: &[String], with_value: &[&str], bools: &[&str]) -> Result<(Vec<Str
 /// Converts one model; returns the bytes it needs in RAM next to another model (weights,
 /// context, decoder state and the say.c statics), for a chat + voice image.
 fn convert(args: &[String]) -> Result<u64, String> {
-    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix", "--hear-max-s"], &[])?;
+    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix", "--hear-max-s", "--hear", "--hear-mmproj", "--hear-ctx"], &[])?;
     let [gguf_path] = pos.as_slice() else { return Err(format!("convert takes one GGUF file\n{USAGE}")) };
     let tpath = o.get("--target").ok_or("convert needs --target")?;
     let ctx: u32 = o.get("--ctx").ok_or("convert needs --ctx")?.parse().map_err(|_| "--ctx must be a positive integer")?;
@@ -267,6 +271,11 @@ fn convert(args: &[String]) -> Result<u64, String> {
     if voice_sub.is_some() && !o.contains_key("--mmproj") {
         return Err("--voice needs --mmproj (the TTS model's speech decoder)".into());
     }
+    // voice agent: the speech recognizer and its encoder go to <out>/hear, with asr_ names
+    let hear_sub = o.get("--hear");
+    if hear_sub.is_some() != o.contains_key("--hear-mmproj") {
+        return Err("--hear and --hear-mmproj go together (the speech recognizer and its audio encoder)".into());
+    }
     let voice_g = match o.get("--mmproj").filter(|_| voice_sub.is_none()) {
         Some(p) => Some(Gguf::open(p).map_err(|e| format!("{p}: {e}"))?),
         None => None,
@@ -274,7 +283,7 @@ fn convert(args: &[String]) -> Result<u64, String> {
     let hear_g = voice_g.as_ref().map(ggufc_arch::mmproj_kind).transpose()? == Some("hear");
     if let (Some(hg), true) = (&voice_g, hear_g) {
         let hm = ggufc_ir::hear::check(ggufc_arch::build_hear(hg)?, k.hp.dim)?;
-        let secs: u32 = match o.get("--hear-max-s") {
+        let secs: u32 = match o.get("--hear-max-s").filter(|_| hear_sub.is_none()) {
             Some(c) => c.parse().map_err(|_| format!("--hear-max-s {c}: not a number"))?,
             None => HEAR_MAX_S,
         };
@@ -318,6 +327,13 @@ fn convert(args: &[String]) -> Result<u64, String> {
         }
         voice_need = convert(&a)?;
     }
+    if let (Some(h), dir) = (hear_sub, &out_dir) {
+        let mut a = vec![h.clone(), "--target".into(), tpath.clone(), "--cores".into(), "1".into(), "--prefix".into(), "asr".into()];
+        a.extend(["--ctx".into(), o.get("--hear-ctx").cloned().unwrap_or_else(|| "512".into())]);
+        a.extend(["--hear-max-s".into(), o.get("--hear-max-s").cloned().unwrap_or_else(|| HEAR_SUB_MAX_S.to_string())]);
+        a.extend(["--mmproj".into(), o["--hear-mmproj"].clone(), "-o".into(), dir.join("hear").to_string_lossy().into_owned()]);
+        voice_need += convert(&a)?;
+    }
     if tgt.image.is_some() && k.weights_external {
         return Err(format!(
             "target {}: weights.bin is {} bytes, over the {} byte link limit; kernel images need smaller weights (quantize the model)",
@@ -340,7 +356,7 @@ fn convert(args: &[String]) -> Result<u64, String> {
         let end = img.load_addr + k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + voice_need + img.stack_bytes * (u64::from(tgt.cores) + u64::from(!img.cpus.is_empty())) + (32 << 20);
         img.initrd_addr = end.div_ceil(MIB2) * MIB2;
         // chat + voice: the voice's weights are always linked in, so no initrd variant
-        if voice_sub.is_none() && img.initrd_addr + k.weights_bytes.unwrap_or(0) > img.ram_base + ram {
+        if voice_sub.is_none() && hear_sub.is_none() && img.initrd_addr + k.weights_bytes.unwrap_or(0) > img.ram_base + ram {
             return Err(format!("target {}: no room for the weights as initrd above the image in ram_bytes {ram}", tgt.name));
         }
     }
@@ -362,6 +378,7 @@ fn convert(args: &[String]) -> Result<u64, String> {
         weights_crc32: crc,
         prefix: o.get("--prefix").cloned(),
         voice_sub: voice_sub.is_some(),
+        hear_sub: hear_sub.is_some(),
     };
     let files = ggufc_emit_c::emit(&k, &info)?;
     for f in &files {
@@ -384,7 +401,10 @@ fn convert(args: &[String]) -> Result<u64, String> {
     }
     println!("  weights {} bytes ({}) in .rodata, crc32 {crc:08x}", n, mib(n));
     println!("  kernels {}", k.kernels_used().into_iter().collect::<Vec<_>>().join(" "));
-    Ok(k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + 4 * (u64::from(ctx) + u64::from(k.hp.vocab) + u64::from(k.hp.dim)))
+    // the driver's statics next to the context: say.c's ids, logits and hidden state;
+    // listen.c's ids, logits and the audio embedding rows
+    let rows = k.hear.as_ref().map_or(0, |h| u64::from(h.max_rows) * u64::from(k.hp.dim));
+    Ok(k.weights_bytes.unwrap_or(0) + k.ctx_bytes() + voice_bytes(&k) + 4 * (u64::from(ctx) + u64::from(k.hp.vocab) + u64::from(k.hp.dim) + rows))
 }
 
 /// Rows of the speech decoder's streaming chunk: 8 frames (32 rows) between audio
@@ -393,6 +413,8 @@ const VOICE_CHUNK: u32 = 32;
 
 /// Longest input of a speech recognizer, in seconds, unless --hear-max-s says otherwise.
 const HEAR_MAX_S: u32 = 30;
+/// Default input bound of the recognizer of a voice agent (--hear): spoken questions.
+const HEAR_SUB_MAX_S: u32 = 15;
 
 /// Bytes of the speech decoder state (m_voice) or the audio encoder state (m_hear), 0
 /// without one.
