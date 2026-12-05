@@ -1,4 +1,4 @@
-/Users/antonello/Dev/ggufc-ref/models/smollm2-135m-instruct-q4_k_m.gguf -> examples/prebuilt/smollm2-135m-q4_k_m-rk3588 (rk3588, ctx 2048, 30 layers, 4 cores)
+models/smollm2-135m-instruct-q4_k_m.gguf -> examples/prebuilt/smollm2-135m-q4_k_m-rk3588 (rk3588, ctx 2048, 30 layers, 4 cores)
   RAM     94894144 bytes (90.50 MiB), sizeof(m_ctx): KV cache 90.00 MiB + activations 0.50 MiB
   weights 105820672 bytes (100.92 MiB) in .rodata, crc32 2d9dc1c8
   kernels k_add_neon k_attn64_neon k_barrier k_copy_f32 k_embed_q8_0 k_matmul_q4_K_neon k_matmul_q5_0_neon k_matmul_q6_K_neon k_matmul_q8_0_auto k_quantize_q8_0_neon k_quantize_q8_K_generic k_rmsnorm_generic k_rope_norm_generic k_swiglu_neon
