@@ -1,11 +1,23 @@
 /* Generic C99 kernels. Included into the model translation unit so constant
- * dimensions at the call sites specialize the loops. No compiler extensions. */
+ * dimensions at the call sites specialize the loops. No compiler extensions except the
+ * guarded fused multiply-add builtin of K_FMAF. */
 #include <stdint.h>
 #ifdef M_FREESTANDING
 #include "rt.h" /* no libc, no libm: the GGUFC set */
 #else
 #include <math.h>
 #include <string.h>
+#endif
+
+/* a * b + c rounded once, where the target has a fused multiply-add. The SIMD kernels
+ * fuse these accumulations with vfmaq; the generic kernels fuse them in the same places
+ * to stay bit identical with them, whatever the compiler's default contraction (clang
+ * fuses a * b + c within one expression, gcc in ISO C mode does not). On hardware FMA
+ * the builtin is one instruction, no libm call; without it, two roundings. */
+#if defined(__FP_FAST_FMAF) && (defined(__GNUC__) || defined(__clang__))
+#define K_FMAF(a, b, c) __builtin_fmaf((a), (b), (c))
+#else
+#define K_FMAF(a, b, c) ((a) * (b) + (c))
 #endif
 
 /* ---- fp16 <-> fp32, IEEE binary16, round to nearest even ---- */
@@ -321,7 +333,7 @@ static inline float k_dot_q5_0_generic(const uint8_t *w, const int8_t *xq, const
             sumi0 += x0 * xq[ib * 32 + j];
             sumi1 += x1 * xq[ib * 32 + j + 16];
         }
-        sumf += (k_f16_to_f32(k_rd16(b)) * k_f16_to_f32(xd[ib])) * (float)(sumi0 + sumi1);
+        sumf = K_FMAF(k_f16_to_f32(k_rd16(b)) * k_f16_to_f32(xd[ib]), (float)(sumi0 + sumi1), sumf);
     }
     return sumf;
 }
@@ -342,8 +354,8 @@ static inline float k_dot_q4_K_generic(const uint8_t *w, const int8_t *xq, const
             sumi += lo * sc[2 * j] + hi * sc[2 * j + 1];
         }
         const float d = xd[i] * k_f16_to_f32(k_rd16(b)), dmin = xd[i] * k_f16_to_f32(k_rd16(b + 2));
-        sumf -= dmin * (float)summ;
-        sumf += d * (float)sumi;
+        sumf = K_FMAF(-dmin, (float)summ, sumf);
+        sumf = K_FMAF(d, (float)sumi, sumf);
     }
     return sumf;
 }
@@ -371,7 +383,7 @@ static inline float k_dot_q6_K_generic(const uint8_t *w, const int8_t *xq, const
                 }
             }
         }
-        sumf += k_f16_to_f32(k_rd16(b + 208)) * xd[i] * (float)isum;
+        sumf = K_FMAF(k_f16_to_f32(k_rd16(b + 208)) * xd[i], (float)isum, sumf);
     }
     return sumf;
 }

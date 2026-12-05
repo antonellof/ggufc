@@ -444,8 +444,8 @@ static inline void k_q5_0_unpack(const uint8_t *b, int8x16_t *lo, int8x16_t *hi)
 }
 
 /* Four rows at a time: per block one int32 dot per row, combined per row (one lane per
- * row) as sumf = fma(d_w * d_x, sum, sumf), which is what the generic kernel's
- * `sumf += (d_w * d_x) * sum` compiles to under clang's default contraction. */
+ * row) as sumf = fma(d_w * d_x, sum, sumf), as the generic kernel's
+ * K_FMAF does. */
 static inline float k_f16s(uint16_t h) { return vgetq_lane_f32(vcvt_f32_f16(vreinterpret_f16_u16(vdup_n_u16(h))), 0); }
 
 static inline void k_matmul_q5_0_neon(float *out, const uint8_t *w, const int8_t *xq, const uint16_t *xd, int nb, int rows,
@@ -491,7 +491,7 @@ static inline void k_matmul_q5_0_neon(float *out, const uint8_t *w, const int8_t
                 int8x16_t lo, hi;
                 k_q5_0_unpack(wr + ib * K_Q5_0_BYTES, &lo, &hi);
                 const int32x4_t p = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(x + ib * 32)), hi, vld1q_s8(x + ib * 32 + 16));
-                sumf += (k_f16s(k_rd16(wr + ib * K_Q5_0_BYTES)) * k_f16s(d[ib])) * (float)vaddvq_s32(p);
+                sumf = K_FMAF(k_f16s(k_rd16(wr + ib * K_Q5_0_BYTES)) * k_f16s(d[ib]), (float)vaddvq_s32(p), sumf);
             }
             out[(long)b * ostride + r] = sumf;
         }
@@ -500,8 +500,8 @@ static inline void k_matmul_q5_0_neon(float *out, const uint8_t *w, const int8_t
 
 /* Q4_K, four weight rows by up to four activation rows. Per 256 block and row: the mins
  * term and the scaled sum are exact integers; the float combination per lane is
- * sumf = fms(dmin, summ, sumf) then fma(d, sumi, sumf), the generic kernel's two
- * statements under clang's default contraction. */
+ * sumf = fms(dmin, summ, sumf) then fma(d, sumi, sumf), as the generic kernel's two
+ * K_FMAF steps. */
 static inline void k_matmul_q4_K_neon(float *out, const uint8_t *w, const int8_t *xq, const float *xd, const uint16_t *xs,
                                       int nb, int rows, int cols, int ostride) {
     const int nblk = cols / K_QK;
