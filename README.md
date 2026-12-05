@@ -14,6 +14,12 @@
 
 *Qwen2.5-0.5B (Q4_K_M) answers and Soprano-1.1-80M speaks, both compiled into one kernel image: no Linux and no audio stack in the VM, the image drives the virtio-sound device itself. The sound in the MP4 is what QEMU recorded from that device ([`docs/demo-voice.tape`](docs/demo-voice.tape), [`docs/make_voice_video.sh`](docs/make_voice_video.sh)); `tests/image/voice.sh` checks it is bit identical to the hosted build's audio.*
 
+**A voice agent.** Three models in one 1.7 GB kernel image: Qwen3-ASR-0.6B hears a spoken question, Qwen2.5-0.5B answers it, Soprano speaks the answer. **[Watch it with sound on YouTube (39 s)](https://youtu.be/cxrSwWr6oBE)** (or [the MP4](docs/demo-agent.mp4)).
+
+[![Terminal recording: a speech recognizer, a chat model and a TTS model compiled into one arm64 kernel image, booted in QEMU; the image hears a spoken question, prints it, answers and speaks the answer](docs/demo-agent.gif)](https://youtu.be/cxrSwWr6oBE)
+
+*QEMU cannot feed a sound file to a virtual microphone, so its loader puts the recorded question (spoken by the same TTS model) in the image's RAM (`audio=`); the video plays it while the command is typed. The image's answer is what QEMU recorded from its virtio-sound device ([`docs/demo-agent.tape`](docs/demo-agent.tape), [`docs/make_agent_video.sh`](docs/make_agent_video.sh)). `tests/image/agent.sh` checks what it heard, the answer and the spoken audio against the hosted build, bit for bit.*
+
 <details>
 <summary>More recordings: a multi-turn chat on the image console, and the same thing on an emulated Raspberry Pi 4</summary>
 
