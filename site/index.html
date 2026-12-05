@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GGUFC: the model without a runtime</title>
+<meta name="description" content="GGUFC compiles one GGUF model file into plain C99 that runs that one model on one CPU: no inference engine, no OS required, no malloc, exact RAM known at compile time.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f6feb'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='700' fill='white' text-anchor='middle'%3EC%3C/text%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --soft: #f6f8fa;
+  --accent: #1f6feb; --accent-fg: #ffffff; --code: #f6f8fa; --ok: #1a7f37; --warn: #9a6700;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #30363d; --soft: #151b23;
+          --accent: #4493f8; --accent-fg: #0d1117; --code: #151b23; --ok: #3fb950; --warn: #d29922; }
+  img.figure { background: #ffffff; border-radius: 8px; padding: 8px; }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre { font-family: var(--mono); font-size: 13.5px; }
+code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; line-height: 1.5; position: relative; }
+pre code { background: none; padding: 0; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+nav .wrap { display: flex; align-items: center; gap: 22px; height: 56px; }
+nav .brand { font-weight: 700; font-family: var(--mono); color: var(--fg); font-size: 17px; }
+nav .links { display: flex; gap: 18px; margin-left: auto; font-size: 14.5px; flex-wrap: wrap; }
+nav .links a { color: var(--muted); }
+nav .links a:hover { color: var(--fg); text-decoration: none; }
+header.hero { padding: 72px 0 40px; }
+.hero h1 { font-size: clamp(32px, 5vw, 50px); line-height: 1.12; margin: 0 0 18px; letter-spacing: -0.02em; }
+.hero p.lead { font-size: 19px; color: var(--muted); max-width: 760px; margin: 0 0 28px; }
+.btns { display: flex; gap: 12px; flex-wrap: wrap; }
+.btn { display: inline-block; padding: 10px 18px; border-radius: 8px; font-weight: 600; font-size: 15px; border: 1px solid var(--line); color: var(--fg); background: var(--soft); }
+.btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.btn:hover { text-decoration: none; filter: brightness(1.05); }
+.badge { display: inline-block; font-size: 12.5px; font-weight: 600; color: var(--warn); border: 1px solid currentColor; border-radius: 999px; padding: 1px 10px; margin-bottom: 18px; }
+section { padding: 48px 0; border-top: 1px solid var(--line); }
+section h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.01em; }
+section h3 { font-size: 18px; margin: 28px 0 8px; }
+section p.sub { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
+.grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; background: var(--soft); }
+.card h3 { margin: 0 0 6px; font-size: 16px; }
+.card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+.stat { font-size: 30px; font-weight: 700; font-family: var(--mono); letter-spacing: -0.02em; }
+.stat small { font-size: 14px; color: var(--muted); font-weight: 400; font-family: inherit; }
+.videos { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.video { aspect-ratio: 16 / 9; width: 100%; border: 0; border-radius: 10px; background: #000; }
+figure { margin: 0; }
+figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; }
+img.shot { width: 100%; border-radius: 10px; border: 1px solid var(--line); display: block; }
+img.figure { width: 100%; display: block; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; }
+td.num { font-family: var(--mono); white-space: nowrap; }
+td.hash { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+.tablewrap table th:first-child, .tablewrap table td:first-child { padding-left: 16px; }
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+.tabs button { font: inherit; font-size: 14.5px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 8px 14px; cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.panel[hidden] { display: none; }
+.panel ol { padding-left: 22px; }
+.panel li { margin-bottom: 6px; }
+.note { border-left: 3px solid var(--warn); background: var(--soft); padding: 10px 14px; border-radius: 0 8px 8px 0; color: var(--muted); font-size: 14.5px; margin: 16px 0; }
+.ok { color: var(--ok); font-weight: 600; }
+.pending { color: var(--warn); font-weight: 600; }
+.copy { position: absolute; top: 8px; right: 8px; font: 12px var(--mono); padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); cursor: pointer; opacity: 0; transition: opacity .15s; }
+pre:hover .copy, .copy:focus { opacity: 1; }
+footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
+@media (max-width: 640px) { nav .links { display: none; } header.hero { padding-top: 44px; } }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#">ggufc</a>
+    <div class="links">
+      <a href="#demos">Demos</a>
+      <a href="#download">Download</a>
+      <a href="#howto">How to</a>
+      <a href="#results">Results</a>
+      <a href="#status">Status</a>
+      <a href="https://github.com/antonellof/ggufc">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="badge">Early: tested in QEMU, not yet on real boards</span>
+    <h1>The model without a runtime</h1>
+    <p class="lead">GGUFC compiles one GGUF model file into plain C99 that runs that one model on one CPU. There's no inference engine and no <code>malloc</code>, and the exact RAM is known before the program runs. The same output builds into a C library, a command-line chat, or an arm64 kernel image that boots in place of Linux.</p>
+    <div class="btns">
+      <a class="btn primary" href="#download" id="hero-dl">Download v0.2.0</a>
+      <a class="btn" href="#howto">Get started</a>
+      <a class="btn" href="https://github.com/antonellof/ggufc">Source on GitHub</a>
+    </div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <figure>
+      <img class="figure" src="assets/pipeline.svg" alt="GGUFC pipeline: a GGUF file and a target profile compile to a C99 project, which builds a hosted library, a freestanding library or a bootable arm64 kernel image">
+    </figure>
+    <div class="grid" style="margin-top:28px">
+      <div class="card"><h3>Predictable</h3><p>Every shape is a constant and every buffer has a fixed place in one static block. The RAM is <code>sizeof</code> one struct, printed by the compiler.</p></div>
+      <div class="card"><h3>Small</h3><p>About 40 KB of generated code plus the weights. It builds freestanding, with no libc and no libm: GGUFC ships the few functions it needs.</p></div>
+      <div class="card"><h3>The model is the kernel</h3><p>QEMU's <code>-kernel</code> or a stock U-Boot <code>booti</code> loads the image like Linux. It sets up its own MMU, starts the cores and answers on the serial console.</p></div>
+      <div class="card"><h3>Checked against llama.cpp</h3><p>F32 builds match a pinned llama.cpp to 1e-3 on every position. Quantized builds pass a statistical gate calibrated on llama.cpp's own configurations.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="demos">
+  <div class="wrap">
+    <h2>Demos</h2>
+    <p class="sub">Every demo runs a kernel image in QEMU on a development Mac, with no Linux, no libc and no audio stack in the VM. The sound in the videos is what QEMU recorded from the image's virtio-sound device. These are demos, not speed measurements.</p>
+    <div class="videos">
+      <figure>
+        <iframe class="video" src="https://www.youtube-nocookie.com/embed/cxrSwWr6oBE" title="GGUFC voice agent demo" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
+        <figcaption><b>Voice agent</b>: three models in one 1.7 GB kernel image. Qwen3-ASR-0.6B hears the question, Qwen2.5-0.5B answers and Soprano-80M speaks.</figcaption>
+      </figure>
+      <figure>
+        <iframe class="video" src="https://www.youtube-nocookie.com/embed/oD9o6qEKD7Y" title="GGUFC voice demo" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
+        <figcaption><b>With a voice</b>: a chat model and a text-to-speech model in one image. The answer is printed, then spoken.</figcaption>
+      </figure>
+    </div>
+    <div class="videos" style="margin-top:24px">
+      <figure>
+        <img class="shot" src="assets/demo-qemu.gif" alt="Qwen2.5-0.5B compiled to C, built into an arm64 kernel image, booted in QEMU on 4 cores and answering a question" loading="lazy">
+        <figcaption>Qwen2.5-0.5B (Q4_K_M) as a 382 MB kernel image, 4 cores. It answers, then powers the VM off.</figcaption>
+      </figure>
+      <figure>
+        <img class="shot" src="assets/demo-chat.gif" alt="The Qwen2.5-0.5B kernel image boots in QEMU into a chat on the serial console" loading="lazy">
+        <figcaption>Without a baked-in prompt, the image boots into a chat on the serial console. The KV cache keeps the turns.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <h2>Download</h2>
+    <p class="sub">The ready-made images and weights below come from <span id="rel-name">release v0.2.0</span>. The generated C sources are in <a href="https://github.com/antonellof/ggufc/tree/main/examples/prebuilt"><code>examples/prebuilt</code></a>. To build them you need only a C compiler and <code>make</code>: no Rust and no GGUF.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>File</th><th>What it is</th><th>Size</th><th>SHA-256</th></tr></thead>
+        <tbody id="assets"></tbody>
+      </table>
+    </div>
+    <p style="margin-top:14px;font-size:14.5px;color:var(--muted)">Check a download with <code>shasum -a 256 -c SHA256SUMS</code>. A <code>weights.bin</code> works for every target of its model, and each <code>model.h</code> holds its CRC-32. You can also rebuild every file byte for byte with <code>ggufc convert</code> from the GGUF. <a id="all-rel" href="https://github.com/antonellof/ggufc/releases">All releases</a></p>
+
+    <h3>Ready-made sources</h3>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Directory</th><th>Model</th><th>Target</th><th>Build</th><th>Tested</th></tr></thead>
+        <tbody>
+          <tr><td><code>smollm2-135m-q4_k_m-portable-c</code></td><td>SmolLM2-135M</td><td>any CPU, plain C99</td><td><code>make</code></td><td><span class="ok">macOS arm64</span></td></tr>
+          <tr><td><code>smollm2-135m-q4_k_m-arm64</code></td><td>SmolLM2-135M</td><td>arm64 with dotprod (Apple silicon, Cortex-A76+)</td><td><code>make</code></td><td><span class="ok">macOS arm64</span></td></tr>
+          <tr><td><code>qwen2.5-0.5b-q4_k_m-arm64</code></td><td>Qwen2.5-0.5B</td><td>same</td><td><code>make</code></td><td><span class="ok">macOS arm64</span></td></tr>
+          <tr><td><code>smollm2-135m-q4_k_m-qemu</code></td><td>SmolLM2-135M</td><td>QEMU <code>virt</code> kernel image, 4 cores</td><td><code>make image</code></td><td><span class="ok">QEMU + HVF</span></td></tr>
+          <tr><td><code>qwen2.5-0.5b-q4_k_m-qemu</code></td><td>Qwen2.5-0.5B</td><td>same</td><td><code>make image</code></td><td><span class="ok">QEMU + HVF</span></td></tr>
+          <tr><td><code>smollm2-135m-q4_k_m-raspi4</code></td><td>SmolLM2-135M</td><td>Raspberry Pi 4 kernel image</td><td><code>make image</code></td><td><span class="pending">QEMU raspi4b only</span></td></tr>
+          <tr><td><code>smollm2-135m-q4_k_m-rk3588</code></td><td>SmolLM2-135M</td><td>RK3588 kernel image for U-Boot</td><td><code>make image</code></td><td><span class="pending">builds; no hardware yet</span></td></tr>
+          <tr><td><code>qwen2.5-0.5b-q4_k_m-rk3588</code></td><td>Qwen2.5-0.5B</td><td>same</td><td><code>make image</code></td><td><span class="pending">builds; no hardware yet</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p style="font-size:14.5px;color:var(--muted)">All of them use Q4_K_M and a 2048-token context. Both models are Apache-2.0. CI regenerates these sources on every push and fails if they differ from what's committed.</p>
+  </div>
+</section>
+
+<section id="howto">
+  <div class="wrap">
+    <h2>How to</h2>
+    <p class="sub">Pick where you want the model to run.</p>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" aria-controls="t-host" id="b-host">Your computer</button>
+      <button role="tab" aria-selected="false" aria-controls="t-qemu" id="b-qemu">QEMU kernel image</button>
+      <button role="tab" aria-selected="false" aria-controls="t-pi" id="b-pi">Raspberry Pi 4</button>
+      <button role="tab" aria-selected="false" aria-controls="t-rk" id="b-rk">RK3588 boards</button>
+      <button role="tab" aria-selected="false" aria-controls="t-own" id="b-own">Compile your own GGUF</button>
+      <button role="tab" aria-selected="false" aria-controls="t-voice" id="b-voice">Chat and voice</button>
+    </div>
+
+    <div class="panel" role="tabpanel" id="t-host" aria-labelledby="b-host">
+      <p>Run a ready-made build with a C compiler and <code>make</code>. On x86 or older arm64, use <code>smollm2-135m-q4_k_m-portable-c</code> instead.</p>
+<pre><code>git clone https://github.com/antonellof/ggufc && cd ggufc
+cd examples/prebuilt/smollm2-135m-q4_k_m-arm64
+curl -L -o weights.bin https://github.com/antonellof/ggufc/releases/download/v0.2.0/smollm2-135m-q4_k_m-weights.bin
+make
+./build/model -p "What is the capital of France?"   # one answer
+./build/model                                       # chat in the terminal</code></pre>
+      <p>The program is a demo around a C library: <code>model.c</code> and <code>model.h</code> are all you need to embed the model in your own program (see <a href="#api">the API</a>).</p>
+    </div>
+
+    <div class="panel" role="tabpanel" id="t-qemu" aria-labelledby="b-qemu" hidden>
+      <p>Build the model as an arm64 kernel and boot it in QEMU. You need clang, <code>ld.lld</code> and <code>llvm-objcopy</code> to link the image.</p>
+<pre><code>cd examples/prebuilt/qwen2.5-0.5b-q4_k_m-qemu
+curl -L -o weights.bin https://github.com/antonellof/ggufc/releases/download/v0.2.0/qwen2.5-0.5b-q4_k_m-weights.bin
+make image
+qemu-system-aarch64 -M virt -accel hvf -cpu host -smp 4 -m 1G -nographic -no-reboot \
+  -kernel build/image/model.img -append "shutdown=1 prompt=What is the capital of France?"</code></pre>
+      <p>Use <code>-accel kvm</code> on arm64 Linux. Anywhere else, use <code>-accel tcg -cpu cortex-a76</code>, which is slow. Leave out <code>prompt=</code> to chat on the console: <code>/reset</code> starts a new conversation and <code>/off</code> powers off.</p>
+      <p>The image also boots through stock U-Boot (<code>boot.scr</code>, then <code>booti</code>), exactly as on a board. <code>tests/image/uboot.sh</code> runs this end to end.</p>
+    </div>
+
+    <div class="panel" role="tabpanel" id="t-pi" aria-labelledby="b-pi" hidden>
+      <div class="note">Tested in QEMU's emulated <code>raspi4b</code> at 1 and 4 cores, bit identical to the hosted build. It has not yet run on a real Pi.</div>
+      <ol>
+        <li>Download <code>smollm2-135m-q4_k_m-raspi4-model.img</code> and rename it to <code>model.img</code>. Or build it: <code>make image</code> in <code>examples/prebuilt/smollm2-135m-q4_k_m-raspi4</code>.</li>
+        <li>From the <a href="https://github.com/raspberrypi/firmware/tree/master/boot">Raspberry Pi firmware</a>, get <code>start4.elf</code>, <code>fixup4.dat</code> and <code>bcm2711-rpi-4-b.dtb</code>.</li>
+        <li>Write a <code>config.txt</code>:
+<pre><code>arm_64bit=1
+enable_uart=1
+kernel=model.img
+kernel_address=0x200000</code></pre></li>
+        <li>Write a one-line <code>cmdline.txt</code>, such as <code>max_tokens=128 prompt=What is the capital of France?</code>. Leave it empty to chat on the console instead.</li>
+        <li>Write the card image with no formatting tools, then copy it to the card:
+<pre><code>ggufc sdcard -o pi4.img start4.elf fixup4.dat bcm2711-rpi-4-b.dtb config.txt cmdline.txt model.img
+dd if=pi4.img of=/dev/rdiskN bs=4m    # or Raspberry Pi Imager, "Use custom"</code></pre>
+          To skip installing Rust for <code>ggufc sdcard</code>, copy the six files onto a FAT32 card instead.</li>
+        <li>Connect a 3.3 V USB serial adapter to GPIO 14 (TX), GPIO 15 (RX) and GND. Open it at 115200 baud, then power on the Pi.</li>
+      </ol>
+      <p>Full guide: <a href="https://github.com/antonellof/ggufc/tree/main/examples/raspberry-pi"><code>examples/raspberry-pi</code></a>.</p>
+    </div>
+
+    <div class="panel" role="tabpanel" id="t-rk" aria-labelledby="b-rk" hidden>
+      <div class="note">This covers the Radxa Rock 5B, Orange Pi 5, Radxa CM5, Turing RK1 and similar boards. The same boot path is bit identical to the hosted build in QEMU, but the RK3588 profile has not yet run on hardware.</div>
+      <ol>
+        <li>Download <code>smollm2-135m-q4_k_m-rk3588-model.img</code> and <code>smollm2-135m-q4_k_m-rk3588-boot.scr</code>, and rename them to <code>model.img</code> and <code>boot.scr</code>. Or build the Qwen2.5 one with <code>make image</code> in <code>examples/prebuilt/qwen2.5-0.5b-q4_k_m-rk3588</code>.</li>
+        <li>Copy both files to the first partition (FAT or ext4) of an SD card or USB stick. Or write a ready card image with <code>ggufc sdcard -o rk.img boot.scr model.img</code> and copy it with <code>dd</code>. Leave U-Boot where the board keeps it, which is SPI flash on most RK3588 boards.</li>
+        <li>Optionally, set the question in U-Boot. Without one, you type questions on the console.
+<pre><code>=&gt; setenv ggufc_args "max_tokens=128 prompt=What is the capital of France?"
+=&gt; saveenv</code></pre></li>
+        <li>Connect a 3.3 V USB serial adapter to the debug UART (UART2) and open it at 1500000 baud.</li>
+      </ol>
+      <p>The image computes on the four Cortex-A76 cores and parks the A55 that U-Boot started it on. Full guide: <a href="https://github.com/antonellof/ggufc/tree/main/examples/rk3588"><code>examples/rk3588</code></a>.</p>
+    </div>
+
+    <div class="panel" role="tabpanel" id="t-own" aria-labelledby="b-own" hidden>
+      <p>Compiling your own GGUF needs a stable Rust toolchain and a C compiler. Supported architectures are <code>llama</code> and <code>qwen2</code> in F32, Q8_0 and Q4_K_M; Qwen3-ASR and Soprano cover speech. An unknown architecture, tensor or quantization is a hard error: the compiler never guesses.</p>
+<pre><code>cargo build --release
+export PATH=$PWD/target/release:$PATH
+ggufc inspect model.gguf                                   # metadata, tensors, tokenizer
+ggufc convert model.gguf --target targets/host-neon.toml --ctx 2048 -o out/model
+ggufc build out/model && out/model/build/model -p "Why is the sky blue?"
+
+# the same model as a kernel image, 4 cores
+ggufc convert model.gguf --target targets/qemu-virt.toml --ctx 2048 --cores 4 -o out/img
+ggufc image out/img                                        # out/img/build/image/model.img</code></pre>
+      <p>The converter prints the exact RAM, the weight size and every kernel it picked:</p>
+<pre><code>smollm2-135m-instruct-q4_k_m.gguf -&gt; out/img (qemu-virt, ctx 2048, 30 layers, 4 cores)
+  RAM     94894144 bytes (90.50 MiB), sizeof(m_ctx): KV cache 90.00 MiB + activations 0.50 MiB
+  weights 105820672 bytes (100.92 MiB) in .rodata, crc32 2d9dc1c8</code></pre>
+      <p>The targets are <code>host-generic</code>, <code>host-neon</code>, <code>aarch64-neon-dotprod</code>, <code>qemu-virt</code>, <code>raspi4</code> and <code>rk3588</code>, each a short TOML file in <code>targets/</code>. <code>--dump-ir &lt;pass&gt;</code> prints the IR after any pass.</p>
+    </div>
+
+    <div class="panel" role="tabpanel" id="t-voice" aria-labelledby="b-voice" hidden>
+      <p>Run the generated <code>model</code> with no arguments for a terminal chat. Answers stream as they're generated, Esc stops one, and a status line after each answer shows tokens, speed and context use. Commands: <code>/reset</code>, <code>/stats</code>, <code>/help</code>, <code>/quit</code>.</p>
+      <p>Link speech models into the same program:</p>
+<pre><code>ggufc convert qwen2.5-0.5b-instruct-q4_k_m.gguf \
+  --voice soprano-1.1-80m-f32.gguf --mmproj mmproj-soprano-1.1-80m-f32.gguf \
+  --hear Qwen3-ASR-0.6B-Q8_0.gguf --hear-mmproj mmproj-Qwen3-ASR-0.6B-Q8_0.gguf \
+  --target targets/host-neon.toml --ctx 1024 -o out/agent
+make -C out/agent
+out/agent/build/model -s "Hello there." hello.wav   # text to speech
+out/agent/build/model -a question.wav               # speech to text
+out/agent/build/model                               # chat: /listen, /hear file, /say text, /voice</code></pre>
+      <p>Compiled for the <code>qemu-virt-3g</code> profile, the same three models boot as one kernel image. It records and speaks through a virtio-sound device (<code>/listen</code>, <code>voice=1</code>), using 2.16 GB of RAM, all of it static.</p>
+    </div>
+  </div>
+</section>
+
+<section id="results">
+  <div class="wrap">
+    <h2>Measured results</h2>
+    <p class="sub">These numbers come from the development machine (Apple M5 Max), not a target board. Each one has a raw result file in <a href="https://github.com/antonellof/ggufc/tree/main/bench/results"><code>bench/results</code></a>. Speed per token is about the same as llama.cpp: decode is bound by memory bandwidth, so no speedup is claimed.</p>
+    <div class="grid">
+      <div class="card"><div class="stat">136 ms <small>vs 258</small></div><p>Process start to first token, hosted, against llama.cpp b12952. SmolLM2-135M Q4_K_M, 4 threads.</p></div>
+      <div class="card"><div class="stat">119 MB <small>vs 293</small></div><p>Peak RAM, same run.</p></div>
+      <div class="card"><div class="stat">42 KB <small>vs 6,582</small></div><p>Program code, not counting the weights.</p></div>
+      <div class="card"><div class="stat">87 ms <small>vs 238</small></div><p>QEMU launch to first answer byte: the kernel image against Linux 6.12 (minimal config) + llama.cpp in the same VM.</p></div>
+    </div>
+    <figure style="margin-top:28px">
+      <img class="figure" src="assets/bench-smollm2-q4_k_m-t4.svg" alt="Benchmark: GGUFC against llama.cpp, SmolLM2-135M Q4_K_M, 4 threads" loading="lazy">
+    </figure>
+    <figure style="margin-top:28px">
+      <img class="figure" src="assets/boot-path.svg" alt="Power on to first answer: Linux plus llama.cpp, against the GGUFC image booted directly by U-Boot" loading="lazy">
+    </figure>
+    <h3>Correctness</h3>
+    <p>F32 builds match llama.cpp to 1e-3 on every position of 32 prompts: SmolLM2 at 6.9e-5, Qwen2.5 at 2.5e-4 and Llama 3.2 1B at 1.1e-4 (NEON). llama.cpp doesn't agree with itself across its own valid kernel configurations, so quantized builds are held to a different standard: they must not disagree with llama.cpp's default more than its other configuration does (McNemar and Mann-Whitney tests, KL &lt; 0.01). All twelve Q8_0 and Q4_K_M builds pass. Kernel images give the same tokens and logits as the hosted build, bit for bit.</p>
+  </div>
+</section>
+
+<section id="api">
+  <div class="wrap">
+    <h2>The generated library</h2>
+    <p class="sub">The API is fixed. Every buffer lives in one static struct and every dimension is a compile-time constant.</p>
+<pre><code>#include "model.h"
+
+static m_ctx ctx;                          /* every buffer of the model: sizeof = M_RAM_BYTES */
+int32_t ids[M_CTX]; float logits[M_VOCAB]; int n = 0;
+n += m_chat_prefix(M_ROLE_USER, ids + n, M_CTX - n);
+n += m_tokenize("Why is the sky blue?", ids + n, M_CTX - n);
+n += m_chat_prefix(M_ROLE_END, ids + n, M_CTX - n);
+n += m_chat_prefix(M_ROLE_ASSISTANT, ids + n, M_CTX - n);
+m_init(&amp;ctx);
+m_eval(&amp;ctx, ids, n, logits);              /* prefill, then one call per decode step */
+int32_t next = m_sample(logits, &amp;cfg, &amp;rng);
+m_detokenize(next, text, sizeof text);</code></pre>
+    <p>The generated code has no <code>malloc</code>, no recursion, no variable-length arrays and no file I/O outside the demo. It compiles clean with <code>-std=c99 -Wall -Wextra -Wpedantic -Werror</code> on gcc and clang. The output is deterministic: the same GGUF, target and compiler version give byte-identical files.</p>
+  </div>
+</section>
+
+<section id="status">
+  <div class="wrap">
+    <h2>Status</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Where</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>Hosted library and chat (macOS, Linux; arm64, x86)</td><td><span class="ok">Works</span></td></tr>
+          <tr><td>Kernel image in QEMU, booted directly or by stock U-Boot</td><td><span class="ok">Works</span>, bit identical to hosted at 1 and 4 cores</td></tr>
+          <tr><td>Speech in and out on the kernel image (virtio-sound)</td><td><span class="ok">Works in QEMU</span></td></tr>
+          <tr><td>Raspberry Pi 4</td><td><span class="pending">Works in QEMU raspi4b</span>; not yet on a real Pi</td></tr>
+          <tr><td>RK3588 / RK3588S boards</td><td><span class="pending">Boot path works in QEMU</span>; hardware run next</td></tr>
+          <tr><td>Microcontroller instant-on (Cortex-M33 + RK3588)</td><td>Planned</td></tr>
+          <tr><td>MicroVM cells (Firecracker, Unikraft)</td><td>Planned</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p style="color:var(--muted);font-size:14.5px">Tested models: SmolLM2-135M-Instruct, Qwen2.5-0.5B-Instruct, Llama-3.2-1B-Instruct, Qwen3-ASR-0.6B and Soprano-1.1-80M. Nothing here is production ready yet.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    GGUFC is Apache-2.0. <a href="https://github.com/antonellof/ggufc">Source</a> · <a href="https://github.com/antonellof/ggufc/releases">Releases</a> · <a href="https://github.com/antonellof/ggufc/issues">Issues</a>
+  </div>
+</footer>
+
+<script>
+// Tabs
+const tabs = [...document.querySelectorAll('[role=tab]')];
+tabs.forEach(t => t.addEventListener('click', () => {
+  tabs.forEach(o => { o.setAttribute('aria-selected', o === t); document.getElementById(o.getAttribute('aria-controls')).hidden = o !== t; });
+}));
+
+// Copy buttons
+document.querySelectorAll('pre').forEach(pre => {
+  const b = document.createElement('button');
+  b.className = 'copy'; b.textContent = 'copy';
+  b.addEventListener('click', () => {
+    const text = pre.querySelector('code').innerText.split('\n').map(l => l.replace(/\s+#.*$/, '')).join('\n');
+    navigator.clipboard.writeText(text).then(() => { b.textContent = 'copied'; setTimeout(() => b.textContent = 'copy', 1200); });
+  });
+  pre.appendChild(b);
+});
+
+// Downloads: the latest release from the GitHub API, else the v0.2.0 list below
+const REPO = 'antonellof/ggufc';
+const DESCRIBE = [
+  [/-raspi4-model\.img$/, 'Raspberry Pi 4 kernel image (SmolLM2-135M, 4 cores, weights linked): rename to model.img'],
+  [/-rk3588-model\.img$/, 'RK3588 kernel image for U-Boot (SmolLM2-135M, four A76 cores): rename to model.img'],
+  [/-rk3588-boot\.scr$/, 'U-Boot script for the RK3588 image: rename to boot.scr'],
+  [/^smollm2.*-weights\.bin$/, 'SmolLM2-135M weights.bin for every ready-made SmolLM2 build'],
+  [/^qwen2\.5.*-weights\.bin$/, 'Qwen2.5-0.5B weights.bin for every ready-made Qwen2.5 build'],
+  [/\.gguf$/, 'GGUF input of the ready-made builds (made with a pinned llama.cpp)'],
+  [/^SHA256SUMS$/, 'SHA-256 of the images and weights'],
+];
+const ORDER = [/raspi4-model/, /rk3588-model/, /rk3588-boot/, /^smollm2.*weights/, /^qwen.*weights/, /SHA256SUMS/, /\.gguf$/];
+const FALLBACK = {
+  tag: 'v0.2.0',
+  assets: [
+    ['smollm2-135m-q4_k_m-raspi4-model.img', 107917824], ['smollm2-135m-q4_k_m-rk3588-model.img', 107917824],
+    ['smollm2-135m-q4_k_m-rk3588-boot.scr', 1208], ['smollm2-135m-q4_k_m-weights.bin', 105820672],
+    ['qwen2.5-0.5b-q4_k_m-weights.bin', 398318400], ['SHA256SUMS', 504],
+    ['smollm2-135m-instruct-q4_k_m.gguf', 105454112], ['qwen2.5-0.5b-instruct-q4_k_m.gguf', 397807680],
+  ].map(([name, size]) => ({ name, size, browser_download_url: `https://github.com/${REPO}/releases/download/v0.2.0/${name}` })),
+};
+function human(n) { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >= 1000 && i < 3) { n /= 1000; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; }
+function rank(name) { const i = ORDER.findIndex(r => r.test(name)); return i < 0 ? 99 : i; }
+function render(rel) {
+  document.getElementById('rel-name').innerHTML = `<a href="https://github.com/${REPO}/releases/tag/${rel.tag}">release ${rel.tag}</a>`;
+  document.getElementById('hero-dl').textContent = `Download ${rel.tag}`;
+  const rows = [...rel.assets].sort((a, b) => rank(a.name) - rank(b.name)).map(a => {
+    const d = (DESCRIBE.find(([r]) => r.test(a.name)) || [, ''])[1];
+    const h = HASHES[a.name] || '';
+    return `<tr><td><a href="${a.browser_download_url}"><code>${a.name}</code></a></td><td>${d}</td><td class="num">${human(a.size)}</td><td class="hash">${h ? h.slice(0, 16) + '…' : ''}</td></tr>`;
+  });
+  document.getElementById('assets').innerHTML = rows.join('');
+}
+const HASHES = {
+  'qwen2.5-0.5b-q4_k_m-weights.bin': '1d81a202f35a6821425be5df776d5b1736ccc43485883b83f7b5083160a674a1',
+  'smollm2-135m-q4_k_m-weights.bin': '1231a7f34d11b6e647bf3edf65d7da1a95486acd0a72840dcefbbe20577a78fb',
+  'smollm2-135m-q4_k_m-raspi4-model.img': '5300770544ef068cda1031ff2a4f8f76e9485940fe39bb9b398a6eacaf02dbaa',
+  'smollm2-135m-q4_k_m-rk3588-model.img': 'b6ceb28c1ee19d99c11150b1b2584ec9c10ced86bf905320053f690803032550',
+  'smollm2-135m-q4_k_m-rk3588-boot.scr': 'f8c90f852189634c065a37fd54d6bbdf0ed177fdd46c361acdbf73e62e674b37',
+  'smollm2-135m-instruct-q4_k_m.gguf': 'f8adc8d0a97b567349c5a41268225ae92aa4fd90bc4d690bd208c3fc2b2ec962',
+  'qwen2.5-0.5b-instruct-q4_k_m.gguf': '0ec5f2200ab495983cf208ad617760456172439b6b6ba4552968fd3e1fa9b1ef',
+};
+render(FALLBACK);
+fetch(`https://api.github.com/repos/${REPO}/releases/latest`)
+  .then(r => r.ok ? r.json() : Promise.reject())
+  .then(j => { if (j.assets && j.assets.length) render({ tag: j.tag_name, assets: j.assets }); })
+  .catch(() => {});
+</script>
+</body>
+</html>

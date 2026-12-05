@@ -1,5 +1,7 @@
 # GGUFC
 
+**Site, downloads and how-to: [antonellof.github.io/ggufc](https://antonellof.github.io/ggufc/)**
+
 **A compiler for language models. It turns one GGUF model file into plain C99 code that runs that one model on one CPU: no inference engine, no operating system required, no memory allocation, and the exact RAM known before the program runs.**
 
 **What it is for:** putting a small language model where an inference engine and an operating system are too much. Think of a device that boots straight into the model and answers on its serial port, a microcontroller that handles voice commands the moment power comes on, or a fleet of tiny virtual machines that each run one model without starting Linux. In all of these the model ships as one firmware-like artifact: the code is fixed, the memory is known in advance, and nothing gets parsed at startup.
