@@ -1,0 +1,38 @@
+{
+ "mode": "hosted",
+ "lockstep": 0,
+ "ticks": 2303,
+ "sim_s": 115.15,
+ "s": 390.2,
+ "crashed": false,
+ "events": [
+  [
+   355,
+   "light 1 green"
+  ],
+  [
+   897,
+   "person walks off"
+  ],
+  [
+   1444,
+   "car ahead drives off"
+  ]
+ ],
+ "late_replies": 0,
+ "decisions": 259,
+ "ready_s": 4.421,
+ "first_decision_ms": 713.687,
+ "reflex_us": {
+  "p50": 1.0,
+  "p99": 11.0,
+  "max": 24.0,
+  "n": 2303
+ },
+ "decision_ms": {
+  "p50": 348.289,
+  "p99": 371.68657,
+  "max": 408.136,
+  "n": 258
+ }
+}

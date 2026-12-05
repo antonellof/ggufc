@@ -1,0 +1,87 @@
+{
+ "a": {
+  "k": "summary",
+  "mode": "hosted",
+  "lockstep": 8,
+  "ticks": 2154,
+  "sim_s": 107.7,
+  "s": 390.0,
+  "crashed": false,
+  "events": [
+   [
+    348,
+    "light 1 green"
+   ],
+   [
+    878,
+    "person walks off"
+   ],
+   [
+    1353,
+    "car ahead drives off"
+   ]
+  ],
+  "late_replies": 0,
+  "decisions": 239,
+  "ready_s": 0.008,
+  "first_decision_ms": 468.605,
+  "reflex_us": {
+   "p50": 0.0,
+   "p99": 418784.23,
+   "max": 467725.0,
+   "n": 2154
+  },
+  "decision_ms": {
+   "p50": 417.5965,
+   "p99": 422.20070000000004,
+   "max": 426.23,
+   "n": 238
+  }
+ },
+ "b": {
+  "k": "summary",
+  "mode": "image",
+  "lockstep": 8,
+  "ticks": 2154,
+  "sim_s": 107.7,
+  "s": 390.0,
+  "crashed": false,
+  "events": [
+   [
+    348,
+    "light 1 green"
+   ],
+   [
+    878,
+    "person walks off"
+   ],
+   [
+    1353,
+    "car ahead drives off"
+   ]
+  ],
+  "late_replies": 0,
+  "decisions": 239,
+  "ready_s": 0.283,
+  "first_decision_ms": 478.697,
+  "reflex_us": {
+   "p50": 0.0,
+   "p99": 413410.16,
+   "max": 476314.0,
+   "n": 2154
+  },
+  "decision_ms": {
+   "p50": 413.952,
+   "p99": 429.48751,
+   "max": 465.912,
+   "n": 238
+  }
+ },
+ "replies": 2393,
+ "decisions": 239,
+ "frames": 240,
+ "replies_equal": true,
+ "states_equal": true,
+ "frames_equal": true,
+ "pass": true
+}
