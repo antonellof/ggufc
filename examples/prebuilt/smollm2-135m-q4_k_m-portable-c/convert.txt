@@ -1,4 +1,4 @@
 models/smollm2-135m-instruct-q4_k_m.gguf -> examples/prebuilt/smollm2-135m-q4_k_m-portable-c (host-generic, ctx 2048, 30 layers, 1 core)
-  RAM     94894084 bytes (90.50 MiB), sizeof(m_ctx): KV cache 90.00 MiB + activations 0.50 MiB
-  weights 105820736 bytes (100.92 MiB) in .rodata, crc32 ceba46e6
+  RAM     94894088 bytes (90.50 MiB), sizeof(m_ctx): KV cache 90.00 MiB + activations 0.50 MiB
+  weights 105820672 bytes (100.92 MiB) in .rodata, crc32 2d9dc1c8
   kernels k_add_generic k_attn_generic k_copy_f32 k_embed_q8_0 k_matmul_q4_K_generic k_matmul_q5_0_generic k_matmul_q6_K_generic k_matmul_q8_0_generic k_quantize_q8_0_generic k_quantize_q8_K_generic k_rmsnorm_generic k_rope_norm_generic k_swiglu_generic

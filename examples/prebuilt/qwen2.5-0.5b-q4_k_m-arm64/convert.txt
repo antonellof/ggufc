@@ -1,4 +1,4 @@
 models/qwen2.5-0.5b-instruct-q4_k_m.gguf -> examples/prebuilt/qwen2.5-0.5b-q4_k_m-arm64 (aarch64-neon-dotprod, ctx 2048, 24 layers, 1 core)
-  RAM     51866628 bytes (49.46 MiB), sizeof(m_ctx): KV cache 48.00 MiB + activations 1.46 MiB
-  weights 398318464 bytes (379.87 MiB) in .rodata, crc32 c8975d2e
+  RAM     51866632 bytes (49.46 MiB), sizeof(m_ctx): KV cache 48.00 MiB + activations 1.46 MiB
+  weights 398318400 bytes (379.87 MiB) in .rodata, crc32 fd9adebd
   kernels k_add_neon k_attn64_neon k_copy_f32 k_embed_q8_0 k_matmul_q4_K_neon k_matmul_q5_0_neon k_matmul_q6_K_neon k_matmul_q8_0_auto k_quantize_q8_0_neon k_quantize_q8_K_generic k_rmsnorm_generic k_rope_neox_generic k_swiglu_neon

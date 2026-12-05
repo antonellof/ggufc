@@ -31,6 +31,54 @@ static inline float k_dot_f32_neon(const float *a, const float *b, int n) {
 }
 
 /* out[b][r] = sum_c w[r][c] * x[b][c]; four weight rows share each x load. */
+/* As k_matmul_f32_neon with fp16 weights, widened exactly to f32 (vcvt_f32_f16). */
+static inline float32x4_t k_ld_f16x4(const uint16_t *p) {
+    return vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(p)));
+}
+
+static inline void k_matmul_f16_neon(float *out, const uint16_t *w, const float *x, int nb, int rows, int cols, int ostride) {
+    int r = 0;
+    for (; r + 4 <= rows; r += 4) {
+        const uint16_t *w0 = w + (long)r * cols, *w1 = w0 + cols, *w2 = w1 + cols, *w3 = w2 + cols;
+        for (int b = 0; b < nb; b++) {
+            const float *xb = x + (long)b * cols;
+            float32x4_t a0 = vdupq_n_f32(0.0f), a1 = a0, a2 = a0, a3 = a0;
+            int c = 0;
+            for (; c + 4 <= cols; c += 4) {
+                const float32x4_t xv = vld1q_f32(xb + c);
+                a0 = vfmaq_f32(a0, k_ld_f16x4(w0 + c), xv);
+                a1 = vfmaq_f32(a1, k_ld_f16x4(w1 + c), xv);
+                a2 = vfmaq_f32(a2, k_ld_f16x4(w2 + c), xv);
+                a3 = vfmaq_f32(a3, k_ld_f16x4(w3 + c), xv);
+            }
+            float s0 = vaddvq_f32(a0), s1 = vaddvq_f32(a1), s2 = vaddvq_f32(a2), s3 = vaddvq_f32(a3);
+            for (; c < cols; c++) {
+                s0 += k_f16_to_f32(w0[c]) * xb[c];
+                s1 += k_f16_to_f32(w1[c]) * xb[c];
+                s2 += k_f16_to_f32(w2[c]) * xb[c];
+                s3 += k_f16_to_f32(w3[c]) * xb[c];
+            }
+            float *o = out + (long)b * ostride + r;
+            o[0] = s0;
+            o[1] = s1;
+            o[2] = s2;
+            o[3] = s3;
+        }
+    }
+    for (; r < rows; r++) {
+        const uint16_t *wr = w + (long)r * cols;
+        for (int b = 0; b < nb; b++) {
+            const float *xb = x + (long)b * cols;
+            float32x4_t a = vdupq_n_f32(0.0f);
+            int c = 0;
+            for (; c + 4 <= cols; c += 4) a = vfmaq_f32(a, k_ld_f16x4(wr + c), vld1q_f32(xb + c));
+            float s = vaddvq_f32(a);
+            for (; c < cols; c++) s += k_f16_to_f32(wr[c]) * xb[c];
+            out[(long)b * ostride + r] = s;
+        }
+    }
+}
+
 static inline void k_matmul_f32_neon(float *out, const float *w, const float *x, int nb, int rows, int cols, int ostride) {
     int r = 0;
     for (; r + 4 <= rows; r += 4) {
@@ -396,8 +444,8 @@ static inline void k_q5_0_unpack(const uint8_t *b, int8x16_t *lo, int8x16_t *hi)
 }
 
 /* Four rows at a time: per block one int32 dot per row, combined per row (one lane per
- * row) as sumf = fma(d_w * d_x, sum, sumf), which is what the generic kernel's
- * `sumf += (d_w * d_x) * sum` compiles to under clang's default contraction. */
+ * row) as sumf = fma(d_w * d_x, sum, sumf), as the generic kernel's
+ * K_FMAF does. */
 static inline float k_f16s(uint16_t h) { return vgetq_lane_f32(vcvt_f32_f16(vreinterpret_f16_u16(vdup_n_u16(h))), 0); }
 
 static inline void k_matmul_q5_0_neon(float *out, const uint8_t *w, const int8_t *xq, const uint16_t *xd, int nb, int rows,
@@ -443,7 +491,7 @@ static inline void k_matmul_q5_0_neon(float *out, const uint8_t *w, const int8_t
                 int8x16_t lo, hi;
                 k_q5_0_unpack(wr + ib * K_Q5_0_BYTES, &lo, &hi);
                 const int32x4_t p = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(x + ib * 32)), hi, vld1q_s8(x + ib * 32 + 16));
-                sumf += (k_f16s(k_rd16(wr + ib * K_Q5_0_BYTES)) * k_f16s(d[ib])) * (float)vaddvq_s32(p);
+                sumf = K_FMAF(k_f16s(k_rd16(wr + ib * K_Q5_0_BYTES)) * k_f16s(d[ib]), (float)vaddvq_s32(p), sumf);
             }
             out[(long)b * ostride + r] = sumf;
         }
@@ -452,8 +500,8 @@ static inline void k_matmul_q5_0_neon(float *out, const uint8_t *w, const int8_t
 
 /* Q4_K, four weight rows by up to four activation rows. Per 256 block and row: the mins
  * term and the scaled sum are exact integers; the float combination per lane is
- * sumf = fms(dmin, summ, sumf) then fma(d, sumi, sumf), the generic kernel's two
- * statements under clang's default contraction. */
+ * sumf = fms(dmin, summ, sumf) then fma(d, sumi, sumf), as the generic kernel's two
+ * K_FMAF steps. */
 static inline void k_matmul_q4_K_neon(float *out, const uint8_t *w, const int8_t *xq, const float *xd, const uint16_t *xs,
                                       int nb, int rows, int cols, int ostride) {
     const int nblk = cols / K_QK;

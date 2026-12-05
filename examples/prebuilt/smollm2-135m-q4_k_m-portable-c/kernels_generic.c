@@ -1,11 +1,23 @@
 /* Generic C99 kernels. Included into the model translation unit so constant
- * dimensions at the call sites specialize the loops. No compiler extensions. */
+ * dimensions at the call sites specialize the loops. No compiler extensions except the
+ * guarded fused multiply-add builtin of K_FMAF. */
 #include <stdint.h>
 #ifdef M_FREESTANDING
 #include "rt.h" /* no libc, no libm: the GGUFC set */
 #else
 #include <math.h>
 #include <string.h>
+#endif
+
+/* a * b + c rounded once, where the target has a fused multiply-add. The SIMD kernels
+ * fuse these accumulations with vfmaq; the generic kernels fuse them in the same places
+ * to stay bit identical with them, whatever the compiler's default contraction (clang
+ * fuses a * b + c within one expression, gcc in ISO C mode does not). On hardware FMA
+ * the builtin is one instruction, no libm call; without it, two roundings. */
+#if defined(__FP_FAST_FMAF) && (defined(__GNUC__) || defined(__clang__))
+#define K_FMAF(a, b, c) __builtin_fmaf((a), (b), (c))
+#else
+#define K_FMAF(a, b, c) ((a) * (b) + (c))
 #endif
 
 /* ---- fp16 <-> fp32, IEEE binary16, round to nearest even ---- */
@@ -76,6 +88,57 @@ static inline void k_rmsnorm_generic(float *y, const float *x, const float *w, i
     for (int i = 0; i < n; i++) y[i] = (x[i] * scale) * w[i];
 }
 
+/* In place RMS norm of each of `heads` rows of d, with one weight of d (Qwen3 q_norm,
+ * k_norm): ggml's rms_norm on the [d, heads] view. */
+static inline void k_headnorm_generic(float *x, const float *w, int heads, int d, float eps) {
+    for (int h = 0; h < heads; h++) k_rmsnorm_generic(x + h * d, x + h * d, w, d, eps);
+}
+
+/* ---- speech decoder (Vocos) ---- */
+
+/* y = (x - mean) / sqrt(var + eps) * w + b over n values (ggml_norm, then ggml_mul and
+ * ggml_add); mean and variance summed in double. In place safe. */
+static inline void k_layernorm_generic(float *y, const float *x, const float *w, const float *b, int n, float eps) {
+    double s = 0.0, q = 0.0;
+    for (int i = 0; i < n; i++) s += x[i];
+    const float mean = (float)(s / n);
+    for (int i = 0; i < n; i++) {
+        const float d = x[i] - mean;
+        q += (double)d * d;
+    }
+    const float scale = 1.0f / sqrtf((float)(q / n) + eps);
+    for (int i = 0; i < n; i++) {
+        const float t = (x[i] - mean) * scale;
+        const float u = t * w[i];
+        y[i] = u + b[i];
+    }
+}
+
+/* In place GELU with erf (ggml_gelu_erf): 0.5 x (1 + erf(x / sqrt 2)). */
+static inline void k_gelu_erf_generic(float *x, int n) {
+    for (int i = 0; i < n; i++) {
+        const float xi = x[i];
+        const float e = erff(xi * 0.70710678118654752440f);
+        x[i] = 0.5f * xi * (1.0f + e);
+    }
+}
+
+/* Depthwise convolution over time of n channels, k taps w[c * k + j] (fp16), centred on
+ * row xc: tap j reads row xc + (j - k/2) * n, only for lo <= j < hi (other rows are the
+ * zero padding). As ggml_conv_1d_dw: input values rounded to fp16, the exact products
+ * summed in double, then + b[c]. */
+static inline void k_dwconv_f16_generic(float *y, const float *xc, int lo, int hi, const uint16_t *w, const float *b, int k, int n) {
+    for (int c = 0; c < n; c++) {
+        double s = 0.0;
+        for (int j = lo; j < hi; j++) {
+            const float xv = k_f16_to_f32(k_f32_to_f16(xc[(long)(j - k / 2) * n + c]));
+            s += (double)(xv * k_f16_to_f32(w[c * k + j]));
+        }
+        const float r = (float)s;
+        y[c] = r + b[c];
+    }
+}
+
 static inline void k_add_generic(float *y, const float *x, int n) {
     for (int i = 0; i < n; i++) y[i] += x[i];
 }
@@ -115,6 +178,19 @@ static inline void k_matmul_f32_generic(float *out, const float *w, const float 
         const float *wr = w + (long)r * cols;
         for (int b = 0; b < nb; b++) {
             out[(long)b * ostride + r] = k_dot_f32_generic(wr, x + (long)b * cols, cols);
+        }
+    }
+}
+
+/* As k_matmul_f32_generic with fp16 weights (widened exactly to f32). */
+static inline void k_matmul_f16_generic(float *out, const uint16_t *w, const float *x, int nb, int rows, int cols, int ostride) {
+    for (int r = 0; r < rows; r++) {
+        const uint16_t *wr = w + (long)r * cols;
+        for (int b = 0; b < nb; b++) {
+            const float *xb = x + (long)b * cols;
+            float s = 0.0f;
+            for (int c = 0; c < cols; c++) s += k_f16_to_f32(wr[c]) * xb[c];
+            out[(long)b * ostride + r] = s;
         }
     }
 }
@@ -257,7 +333,7 @@ static inline float k_dot_q5_0_generic(const uint8_t *w, const int8_t *xq, const
             sumi0 += x0 * xq[ib * 32 + j];
             sumi1 += x1 * xq[ib * 32 + j + 16];
         }
-        sumf += (k_f16_to_f32(k_rd16(b)) * k_f16_to_f32(xd[ib])) * (float)(sumi0 + sumi1);
+        sumf = K_FMAF(k_f16_to_f32(k_rd16(b)) * k_f16_to_f32(xd[ib]), (float)(sumi0 + sumi1), sumf);
     }
     return sumf;
 }
@@ -278,8 +354,8 @@ static inline float k_dot_q4_K_generic(const uint8_t *w, const int8_t *xq, const
             sumi += lo * sc[2 * j] + hi * sc[2 * j + 1];
         }
         const float d = xd[i] * k_f16_to_f32(k_rd16(b)), dmin = xd[i] * k_f16_to_f32(k_rd16(b + 2));
-        sumf -= dmin * (float)summ;
-        sumf += d * (float)sumi;
+        sumf = K_FMAF(-dmin, (float)summ, sumf);
+        sumf = K_FMAF(d, (float)sumi, sumf);
     }
     return sumf;
 }
@@ -307,7 +383,7 @@ static inline float k_dot_q6_K_generic(const uint8_t *w, const int8_t *xq, const
                 }
             }
         }
-        sumf += k_f16_to_f32(k_rd16(b + 208)) * xd[i] * (float)isum;
+        sumf = K_FMAF(k_f16_to_f32(k_rd16(b + 208)) * xd[i], (float)isum, sumf);
     }
     return sumf;
 }

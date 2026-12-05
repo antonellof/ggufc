@@ -10,7 +10,12 @@
  *     the GPT-2 rule; 2: the Qwen2 rule; 3: the Llama 3 rule, Qwen2 with numbers in
  *     runs of up to three), each piece is re-encoded as UTF-8 and merged by BPE:
  *     always the pair of lowest merge rank, leftmost on a tie. With 3 (llama.cpp
- *     ignore_merges) a piece whose bytes are a token's is that token, unmerged.
+ *     ignore_merges) a piece whose bytes are a token's is that token, unmerged;
+ *   - M_TOK_PRE 4 (soprano) is not byte level: whitespace runs become one space, the
+ *     text is lower cased (llama.cpp unicode_tolower), every \p{N} is a piece, the
+ *     rest splits into runs of space, of [\p{L}\p{N}_] and of anything else; BPE
+ *     starts from one symbol per character, and a symbol left without a token
+ *     becomes M_TOK_UNK.
  * BPE runs in place in the caller's output array, so `max` must also hold the bytes
  * of the longest piece; max >= strlen(text) is always enough. */
 
@@ -63,6 +68,7 @@ static uint32_t tok_decode(const unsigned char *s, int p, int end, int *len) {
     return 0xFFFDu;
 }
 
+#if M_TOK_PRE != 4 /* byte level pre-tokenizers */
 /* Cursor over a fragment [beg, end): code point, class and next position at p. */
 typedef struct {
     const unsigned char *s;
@@ -144,32 +150,12 @@ static uint32_t tok_whole(const tok_frag *f, int a, int b) {
 }
 #endif
 
-/* BPE of the piece [a, b) of fragment f, appended to out[*n ..]. */
-static int tok_bpe(const tok_frag *f, int a, int b, int32_t *out, int *n, int max) {
-    const uint32_t *byte_tok = M_TOK_U32(M_TOK_BYTE_OFF);
-    const uint32_t *merges = M_TOK_U32(M_TOK_MERGES_OFF);
-    int k = 0, p = a;
-    int32_t *sym = out + *n;
-#if M_TOK_PRE == 3
-    {
-        const uint32_t id = tok_whole(f, a, b);
-        if (id != M_TOK_NONE) {
-            if (*n + 1 > max) return M_ERR_ARG;
-            out[(*n)++] = (int32_t)id;
-            return 0;
-        }
-    }
 #endif
-    while (p < b) { /* re-encode code points (an invalid byte became U+FFFD) */
-        int len;
-        const uint32_t c = tok_decode(f->s, p, f->end, &len);
-        unsigned char u[4];
-        int m, i;
-        m = tok_encode(c, u);
-        if (*n + k + m > max) return M_ERR_ARG;
-        for (i = 0; i < m; i++) sym[k++] = (int32_t)byte_tok[u[i]];
-        p += len;
-    }
+
+/* Merges symbols sym[0..k) in place, always the pair of lowest rank, leftmost on a
+ * tie; returns the new count. A symbol M_TOK_NONE (no token) never merges. */
+static int tok_merge(int32_t *sym, int k) {
+    const uint32_t *merges = M_TOK_U32(M_TOK_MERGES_OFF);
     for (;;) {
         uint32_t best_rank = M_TOK_NONE, best_res = 0;
         int best = -1, i;
@@ -194,6 +180,36 @@ static int tok_bpe(const tok_frag *f, int a, int b, int32_t *out, int *n, int ma
         for (i = best + 1; i + 1 < k; i++) sym[i] = sym[i + 1];
         k--;
     }
+    return k;
+}
+
+#if M_TOK_PRE != 4
+/* BPE of the piece [a, b) of fragment f, appended to out[*n ..]. */
+static int tok_bpe(const tok_frag *f, int a, int b, int32_t *out, int *n, int max) {
+    const uint32_t *byte_tok = M_TOK_U32(M_TOK_BYTE_OFF);
+    int k = 0, p = a;
+    int32_t *sym = out + *n;
+#if M_TOK_PRE == 3
+    {
+        const uint32_t id = tok_whole(f, a, b);
+        if (id != M_TOK_NONE) {
+            if (*n + 1 > max) return M_ERR_ARG;
+            out[(*n)++] = (int32_t)id;
+            return 0;
+        }
+    }
+#endif
+    while (p < b) { /* re-encode code points (an invalid byte became U+FFFD) */
+        int len;
+        const uint32_t c = tok_decode(f->s, p, f->end, &len);
+        unsigned char u[4];
+        int m, i;
+        m = tok_encode(c, u);
+        if (*n + k + m > max) return M_ERR_ARG;
+        for (i = 0; i < m; i++) sym[k++] = (int32_t)byte_tok[u[i]];
+        p += len;
+    }
+    k = tok_merge(sym, k);
     { /* bytes without a token are dropped, as llama.cpp's byte fallback finds none */
         int i, j = 0;
         for (i = 0; i < k; i++)
@@ -211,6 +227,7 @@ static int tok_bpe(const tok_frag *f, int a, int b, int32_t *out, int *n, int ma
         }                                                              \
         prev = (endpos);                                               \
     } while (0)
+#endif
 
 #if M_TOK_PRE == 1
 /* llama.cpp unicode_regex_split_custom_gpt2 on [beg, f->end) */
@@ -395,6 +412,82 @@ static int tok_split_qwen2(const tok_frag *f, int beg, int32_t *out, int *n, int
 
 #endif
 
+#if M_TOK_PRE == 4
+/* llama.cpp unicode_tolower: binary search of the lower case map. */
+static uint32_t tok_lower(uint32_t c) {
+    int lo = 0, hi = M_UC_N_LOWER - 1;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (m_uc_lower[mid][0] == c) return m_uc_lower[mid][1];
+        if (m_uc_lower[mid][0] < c) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return c;
+}
+
+/* Class of a normalized character for the second soprano rule: 0 space, 1 word
+ * ([\p{L}\p{N}_]), 2 anything else; 3 a number, which is a piece of its own (the
+ * first rule \p{N}). */
+static int tok_soprano_class(uint32_t c) {
+    const int f = tok_class(c);
+    if (c == ' ') return 0;
+    if (f & M_UC_NUMBER) return 3;
+    if ((f & M_UC_LETTER) || c == '_') return 1;
+    return 2;
+}
+
+/* Ends the piece sym[0..k): BPE, then every symbol without a token becomes UNK. */
+static void tok_soprano_piece(int32_t *out, int *n, int k) {
+    int i;
+    k = tok_merge(out + *n, k);
+    for (i = 0; i < k; i++)
+        if ((uint32_t)out[*n + i] == M_TOK_NONE) out[*n + i] = M_TOK_UNK;
+    *n += k;
+}
+
+/* The fragment [a, b): normalize, split and BPE in one pass. One symbol per
+ * normalized character; there are at most as many as bytes (a whitespace run gives
+ * one, U+0130 of two bytes gives two), so max >= strlen(text) holds them. */
+static int tok_fragment(const unsigned char *s, int a, int b, int32_t *out, int *n, int max) {
+    const uint32_t *chr_tok = M_TOK_U32(M_TOK_BYTE_OFF);
+    int p = a, k = 0, cls = -1, space = 0;
+    while (p < b) {
+        uint32_t c[2];
+        int len, m = 1, i;
+        const uint32_t raw = tok_decode(s, p, b, &len);
+        p += len;
+        if (tok_class(raw) & M_UC_SPACE) {
+            if (space) continue;
+            space = 1;
+            c[0] = ' ';
+        } else {
+            space = 0;
+            if (raw == 0x130) { /* full lower case: i and U+0307 */
+                c[0] = 'i';
+                c[1] = 0x307;
+                m = 2;
+            } else {
+                c[0] = tok_lower(raw);
+            }
+        }
+        for (i = 0; i < m; i++) {
+            const int cl = tok_soprano_class(c[i]);
+            if (k > 0 && (cl != cls || cl == 3)) {
+                tok_soprano_piece(out, n, k);
+                k = 0;
+            }
+            cls = cl;
+            if (*n + k + 1 > max) return M_ERR_ARG;
+            out[*n + k++] = (int32_t)(c[i] < 128 ? chr_tok[c[i]] : M_TOK_NONE);
+        }
+    }
+    if (k > 0) tok_soprano_piece(out, n, k);
+    return 0;
+}
+#else
 /* A raw fragment [a, b) of s: pre-tokenize and BPE. */
 static int tok_fragment(const unsigned char *s, int a, int b, int32_t *out, int *n, int max) {
 #if M_TOK_PRE == 1
@@ -436,6 +529,7 @@ static int tok_fragment(const unsigned char *s, int a, int b, int32_t *out, int 
 #error "unknown M_TOK_PRE"
 #endif
 }
+#endif
 
 /* Text of len bytes: cut out special tokens (all of them if special, else only user
  * defined ones), tokenize the rest. An explicit stack replaces recursion: entries

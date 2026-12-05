@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ggufc-arch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ggufc-gguf",
  "ggufc-ir",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "ggufc-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ggufc-arch",
  "ggufc-emit-c",
@@ -23,28 +23,28 @@ dependencies = [
 
 [[package]]
 name = "ggufc-emit-c"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ggufc-ir",
 ]
 
 [[package]]
 name = "ggufc-gguf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memmap2",
 ]
 
 [[package]]
 name = "ggufc-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ggufc-gguf",
 ]
 
 [[package]]
 name = "ggufc-pack"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ggufc-gguf",
  "ggufc-ir",
