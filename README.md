@@ -8,9 +8,9 @@
 
 *Qwen2.5-0.5B (Q4_K_M) compiled to C, built into a 382 MB arm64 kernel image and booted in QEMU with 4 cores: no Linux and no libc in the VM, the model answers on the serial console and powers the VM off. Recorded on a development Mac with [`docs/demo-qemu.tape`](docs/demo-qemu.tape) (VHS). It is a demo, not a speed measurement.*
 
-**With a voice.** The same kind of image with a chat model and a text-to-speech model compiled in, booted in QEMU with a virtio-sound card: the answer is printed, then spoken. **[Watch it with sound (MP4, 43 s)](docs/demo-voice.mp4)**; the GIF below is silent.
+**With a voice.** The same kind of image with a chat model and a text-to-speech model compiled in, booted in QEMU with a virtio-sound card: the answer is printed, then spoken. **[Watch it with sound on YouTube (44 s)](https://youtu.be/oD9o6qEKD7Y)** (or [the MP4](docs/demo-voice.mp4)); the GIF below is silent, click it for the video.
 
-![Terminal recording: Qwen2.5-0.5B and Soprano-80M compiled into one 802 MB arm64 kernel image, booted in QEMU with a virtio-sound device; the image answers a question and speaks the answer](docs/demo-voice.gif)
+[![Terminal recording: Qwen2.5-0.5B and Soprano-80M compiled into one 802 MB arm64 kernel image, booted in QEMU with a virtio-sound device; the image answers a question and speaks the answer](docs/demo-voice.gif)](https://youtu.be/oD9o6qEKD7Y)
 
 *Qwen2.5-0.5B (Q4_K_M) answers and Soprano-1.1-80M speaks, both compiled into one kernel image: no Linux and no audio stack in the VM, the image drives the virtio-sound device itself. The sound in the MP4 is what QEMU recorded from that device ([`docs/demo-voice.tape`](docs/demo-voice.tape), [`docs/make_voice_video.sh`](docs/make_voice_video.sh)); `tests/image/voice.sh` checks it is bit identical to the hosted build's audio.*
 
