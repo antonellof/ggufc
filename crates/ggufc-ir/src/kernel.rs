@@ -115,10 +115,19 @@ pub enum Arg {
     NPos,
     RopeCos,
     RopeSin,
+    /// The whole RoPE tables (M-RoPE kernels pick rows per section) and the (t, y, x)
+    /// positions of the row (c->rp[b]).
+    RopeCosAll,
+    RopeSinAll,
+    RopePos,
     KCacheLayer,
     VCacheLayer,
     KCacheRow,
     VCacheRow,
+    /// The current layer's carried convolution inputs (DeltaNet layers).
+    SsmConvState,
+    /// The current layer's recurrent state matrices (DeltaNet layers).
+    SsmState,
     Att,
     /// The caller's logits buffer.
     Logits,
@@ -153,6 +162,46 @@ pub struct Split {
     pub shift: Vec<(usize, u64)>,
     /// Index of the row count argument (becomes the range length).
     pub rows_arg: usize,
+    pub kind: SplitKind,
+}
+
+/// How a shared call is divided between the cores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitKind {
+    /// Matmul output rows cuts[i] .. cuts[i + 1] (pointers shifted, rows_arg = count).
+    Rows,
+    /// The kernel's own range arguments (lo, hi) become cuts[i], cuts[i + 1]: heads or
+    /// channels, independent of each other (a per token call keeps its token loop).
+    Range { lo: usize, hi: usize },
+    /// A per token call whose rows are independent: core i runs the tokens
+    /// nb * i / cores .. nb * (i + 1) / cores of the chunk (cuts unused).
+    Tokens,
+}
+
+/// Per token kernels whose token rows are independent and whose outputs are arena rows:
+/// shared between the cores by tokens (`plan_cores`).
+const TOKEN_SPLIT: [&str; 11] = [
+    "k_rmsnorm_", "k_quantize_", "k_slice_", "k_split_heads_", "k_headnorm_", "k_rope_", "k_sigmoid_mul_", "k_swiglu_", "k_add_", "k_embed_", "k_copy_f32",
+];
+
+/// Kernels with (lo, hi) range arguments as their last two: heads or channels.
+const RANGE_SPLIT: [&str; 6] = ["k_delta_net_generic", "k_delta_net_neon", "k_ssm_conv_silu_generic", "k_attn_generic", "k_attn_neon", "k_attn64_neon"];
+
+/// Arguments a kernel writes (the others it reads): the output, for the quantizers and
+/// the head splitter the second output too, for attention its score scratch.
+fn written_args(kernel: &str) -> &'static [usize] {
+    if kernel.starts_with("k_quantize_") || kernel.starts_with("k_split_heads_") {
+        &[0, 1]
+    } else if kernel.starts_with("k_attn") {
+        &[0, 4] // and the score scratch
+    } else {
+        &[0]
+    }
+}
+
+/// Equal cuts of n items over the cores (no alignment).
+pub fn range_cuts(n: u32, cores: u32) -> Vec<u32> {
+    (0..=cores).map(|i| (u64::from(n) * u64::from(i) / u64::from(cores)) as u32).collect()
 }
 
 /// Bytes of the C `m_sync` block in `m_ctx` of a multicore model.
@@ -224,6 +273,12 @@ pub struct KernelIr {
     /// Audio encoder of a speech recognizer (`add_hear`); its weights and tables go into
     /// weights.bin after the voice decoder's.
     pub hear: Option<crate::hear::HearIr>,
+    /// Vision tower of a vision language model (`add_see`); its weights and tables go
+    /// into weights.bin after the model's.
+    pub see: Option<crate::see::SeeIr>,
+    /// Decision heads (`add_decide`): weights in weights.bin after the vision tower's,
+    /// the frame snapshot and question buffers in m_ctx.
+    pub decide: Option<crate::decide::DecideIr>,
     pub prologue: Vec<Call>,
     pub layer: Vec<Call>,
     pub head: Vec<Call>,
@@ -275,7 +330,16 @@ pub fn kernel_for(op: &str, ty: Option<GgmlType>, isa: Isa, head_dim: u32) -> Re
         ("rope_norm", _, _) => "k_rope_norm_generic",
         ("rope_neox", _, _) => "k_rope_neox_generic",
         ("copy", _, _) => "k_copy_f32",
+        ("rope_neox_part", _, _) => "k_rope_neox_part_generic",
+        ("rope_imrope", _, _) => "k_rope_imrope_generic",
+        ("slice", _, _) => "k_slice_f32",
+        ("split_heads", _, _) => "k_split_heads_f32",
+        ("sigmoid_mul", _, _) => "k_sigmoid_mul_generic",
+        ("ssm_conv", Some(T::F32), _) => "k_ssm_conv_silu_generic",
+        ("delta_net", _, Isa::Neon) => "k_delta_net_neon",
+        ("delta_net", _, _) => "k_delta_net_generic",
         ("attention", _, Neon) if head_dim == 64 => "k_attn64_neon",
+        ("attention", _, Neon) => "k_attn_neon",
         ("attention", _, _) => "k_attn_generic",
         _ => {
             return Err(format!(
@@ -307,6 +371,8 @@ struct Lowering<'a> {
     /// for Q8_K) and the layers it is computed in (None: all)
     quant: BTreeMap<(ValueId, ActFmt), (Vec<BufId>, Option<u64>)>,
     att: BufId,
+    /// Layers of the guarded op being lowered (None: every layer).
+    guard: Option<u64>,
 }
 
 impl Lowering<'_> {
@@ -315,8 +381,17 @@ impl Lowering<'_> {
         BufId(self.bufs.len() as u32 - 1)
     }
 
+    /// The weight in the first layer that runs the op being lowered.
+    fn weight_first(&self, r: &WRef) -> Result<&crate::model::Weight, String> {
+        let l = match (r, self.guard) {
+            (WRef::Layer(_), Some(g)) => g.trailing_zeros(),
+            _ => 0,
+        };
+        self.m.weight(r, l).ok_or_else(|| format!("weight '{}' missing", r.key()))
+    }
+
     fn weight_ty(&self, r: &WRef) -> Result<GgmlType, String> {
-        self.m.weight0(r).map(|w| w.ty).ok_or_else(|| format!("weight '{}' missing", r.key()))
+        self.weight_first(r).map(|w| w.ty)
     }
 
     /// Distinct types of a weight in order of first use, each with the mask of the layers
@@ -324,17 +399,19 @@ impl Lowering<'_> {
     fn layer_types(&self, r: &WRef) -> Result<Vec<(GgmlType, Option<u64>)>, String> {
         let WRef::Layer(_) = r else { return Ok(vec![(self.weight_ty(r)?, None)]) };
         let n = self.m.hp.n_layer;
-        let tys: Vec<GgmlType> = (0..n)
-            .map(|l| self.m.weight(r, l).map(|w| w.ty).ok_or_else(|| format!("weight '{}' missing in layer {l}", r.key())))
+        let run: Vec<u32> = (0..n).filter(|l| self.guard.is_none_or(|g| g >> l & 1 == 1)).collect();
+        let tys: Vec<(u32, GgmlType)> = run
+            .iter()
+            .map(|&l| self.m.weight(r, l).map(|w| (l, w.ty)).ok_or_else(|| format!("weight '{}' missing in layer {l}", r.key())))
             .collect::<Result<_, _>>()?;
-        if tys.iter().all(|t| *t == tys[0]) {
-            return Ok(vec![(tys[0], None)]);
+        if tys.iter().all(|t| t.1 == tys[0].1) {
+            return Ok(vec![(tys[0].1, self.guard)]);
         }
         if n > 64 {
             return Err(format!("weight '{}' changes type between layers in a model of {n} layers (supported: up to 64)", r.key()));
         }
         let mut out: Vec<(GgmlType, Option<u64>)> = vec![];
-        for (l, ty) in tys.into_iter().enumerate() {
+        for (l, ty) in tys {
             match out.iter_mut().find(|(t, _)| *t == ty) {
                 Some((_, Some(m))) => *m |= 1 << l,
                 _ => out.push((ty, Some(1 << l))),
@@ -369,7 +446,79 @@ impl Lowering<'_> {
             for v in op.writes() {
                 self.quant.retain(|(x, _), _| *x != v);
             }
+            let start = calls.len();
+            let op = match op {
+                Op::Guarded { mask, op } => {
+                    if head {
+                        return Err("lower: a guarded op in the head".into());
+                    }
+                    self.guard = Some(*mask);
+                    &**op
+                }
+                o => {
+                    self.guard = None;
+                    o
+                }
+            };
             match op {
+                Op::Guarded { .. } => return Err("lower: nested guard".into()),
+                Op::Slice { out, x, offset, n } => {
+                    calls.push(Call {
+                        split: None, layers: None,
+                        kernel: kernel_for("slice", None, isa, hp.head_dim)?,
+                        per_token: true,
+                        args: vec![row(self, *out), row(self, *x), Arg::Int((*offset).into()), Arg::Int((*n).into())],
+                    });
+                }
+                Op::SplitHeads { a, b, x, heads, d } => {
+                    calls.push(Call {
+                        split: None, layers: None,
+                        kernel: kernel_for("split_heads", None, isa, hp.head_dim)?,
+                        per_token: true,
+                        args: vec![row(self, *a), row(self, *b), row(self, *x), Arg::Int((*heads).into()), Arg::Int((*d).into())],
+                    });
+                }
+                Op::SigmoidMul { x, gate } => {
+                    let n = self.m.value(*x).width;
+                    calls.push(Call {
+                        split: None, layers: None,
+                        kernel: kernel_for("sigmoid_mul", None, isa, hp.head_dim)?,
+                        per_token: true,
+                        args: vec![row(self, *x), row(self, *gate), Arg::Int(n.into())],
+                    });
+                }
+                Op::SsmConv { out, x, w } => {
+                    let ss = hp.ssm.as_ref().ok_or("lower: ssm_conv without DeltaNet sizes")?;
+                    let ty = self.weight_ty(w)?;
+                    calls.push(Call {
+                        split: None, layers: None,
+                        kernel: kernel_for("ssm_conv", Some(ty), isa, hp.head_dim)?,
+                        per_token: true,
+                        args: vec![
+                            row(self, *out), row(self, *x), Self::w(w, Plane::F), Arg::SsmConvState, Arg::Int(ss.conv.into()), Arg::Int(ss.channels().into()),
+                            Arg::Int(0), Arg::Int(ss.channels().into()),
+                        ],
+                    });
+                }
+                Op::DeltaNet { out, qkv, z, beta, alpha, a, dt, norm } => {
+                    let ss = hp.ssm.as_ref().ok_or("lower: delta_net without DeltaNet sizes")?;
+                    for r in [a, dt, norm] {
+                        if self.weight_ty(r)? != GgmlType::F32 {
+                            return Err(format!("lower: '{}' must be F32", r.key()));
+                        }
+                    }
+                    calls.push(Call {
+                        split: None, layers: None,
+                        kernel: kernel_for("delta_net", None, isa, hp.head_dim)?,
+                        per_token: true,
+                        args: vec![
+                            row(self, *out), row(self, *qkv), row(self, *z), row(self, *beta), row(self, *alpha),
+                            Self::w(a, Plane::F), Self::w(dt, Plane::F), Self::w(norm, Plane::F), Arg::SsmState,
+                            Arg::Int(ss.k_heads.into()), Arg::Int(ss.v_heads.into()), Arg::Int(ss.state.into()), Arg::Float(hp.norm_eps),
+                            Arg::Int(0), Arg::Int(ss.v_heads.into()),
+                        ],
+                    });
+                }
                 Op::Embed { out, table } => {
                     let ty = self.weight_ty(table)?;
                     let k = kernel_for("embed", Some(ty), isa, hp.head_dim)?;
@@ -392,7 +541,7 @@ impl Lowering<'_> {
                     });
                 }
                 Op::Linear { out, x, w, bias } => {
-                    let wt = self.m.weight0(w).ok_or_else(|| format!("weight '{}' missing", w.key()))?;
+                    let wt = self.weight_first(w)?;
                     let (cols, rows) = (wt.dims[0], wt.dims[1]);
                     let out_arg = if *out == self.m.logits { Arg::Logits } else { Arg::BufAll(self.val_buf[out]) };
                     let types = self.layer_types(w)?;
@@ -475,17 +624,23 @@ impl Lowering<'_> {
                         args: vec![row(self, *x), Self::w(w, Plane::F), Arg::Int((*heads).into()), Arg::Int(hp.head_dim.into()), Arg::Float(hp.norm_eps)],
                     });
                 }
+                Op::Rope { x, heads } if hp.mrope.is_some() => {
+                    let s = hp.mrope.unwrap_or_default();
+                    let mut args = vec![row(self, *x), Arg::RopeCosAll, Arg::RopeSinAll, Arg::RopePos, Arg::Int((*heads).into())];
+                    args.extend([hp.head_dim, hp.rope_dim, s[0], s[1], s[2]].map(|v| Arg::Int(v.into())));
+                    calls.push(Call { split: None, layers: None, kernel: kernel_for("rope_imrope", None, isa, hp.head_dim)?, per_token: true, args });
+                }
                 Op::Rope { x, heads } => {
                     let k = match hp.rope_kind {
+                        RopeKind::Neox if hp.rope_dim != hp.head_dim => "rope_neox_part",
                         RopeKind::Norm => "rope_norm",
                         RopeKind::Neox => "rope_neox",
                     };
-                    calls.push(Call {
-                        split: None, layers: None,
-                        kernel: kernel_for(k, None, isa, hp.head_dim)?,
-                        per_token: true,
-                        args: vec![row(self, *x), Arg::RopeCos, Arg::RopeSin, Arg::Int((*heads).into()), Arg::Int(hp.head_dim.into())],
-                    });
+                    let mut args = vec![row(self, *x), Arg::RopeCos, Arg::RopeSin, Arg::Int((*heads).into()), Arg::Int(hp.head_dim.into())];
+                    if k == "rope_neox_part" {
+                        args.push(Arg::Int(hp.rope_dim.into()));
+                    }
+                    calls.push(Call { split: None, layers: None, kernel: kernel_for(k, None, isa, hp.head_dim)?, per_token: true, args });
                 }
                 Op::KvStore { k, v } => {
                     let n = Arg::Int((hp.n_kv_head * hp.head_dim).into());
@@ -497,11 +652,14 @@ impl Lowering<'_> {
                     let k = kernel_for("attention", None, isa, hp.head_dim)?;
                     let mut args = vec![row(self, *out), row(self, *q), Arg::KCacheLayer, Arg::VCacheLayer, Arg::Buf(self.att, Row::First), Arg::NPos];
                     args.extend([Arg::Int(hp.n_head.into()), Arg::Int(hp.n_kv_head.into())]);
-                    if k == "k_attn_generic" {
+                    if k != "k_attn64_neon" {
                         args.push(Arg::Int(hp.head_dim.into()));
                     }
                     let scale = self.m.consts.as_ref().ok_or("lower: run fold_constants first")?.attn_scale;
                     args.extend([Arg::Int((hp.n_kv_head * hp.head_dim).into()), Arg::Float(scale)]);
+                    // score rows per head when cores share the heads, else one shared row
+                    let att_stride = if self.cfg.cores > 1 { hp.ctx } else { 0 };
+                    args.extend([Arg::Int(att_stride.into()), Arg::Int(0), Arg::Int(hp.n_head.into())]);
                     calls.push(Call { split: None, layers: None, kernel: k, per_token: true, args });
                 }
                 Op::SwiGlu { gate, up } => {
@@ -521,6 +679,11 @@ impl Lowering<'_> {
                         per_token: !head,
                         args: vec![row(self, *acc), row(self, *x), Arg::Int(n.into())],
                     });
+                }
+            }
+            if let Some(g) = self.guard.take() {
+                for c in &mut calls[start..] {
+                    c.layers = Some(c.layers.map_or(g, |m| m & g));
                 }
             }
         }
@@ -543,7 +706,7 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
             return Err(format!("tensor '{}': row length {} is not a multiple of {blk} ({})", w.src, w.dims[0], w.ty));
         }
     }
-    let mut lw = Lowering { m, cfg, bufs: vec![], val_buf: BTreeMap::new(), quant: BTreeMap::new(), att: BufId(0) };
+    let mut lw = Lowering { m, cfg, bufs: vec![], val_buf: BTreeMap::new(), quant: BTreeMap::new(), att: BufId(0), guard: None };
     let head_written: BTreeSet<ValueId> = m.head.iter().flat_map(Op::writes).collect();
     for (i, v) in m.values.iter().enumerate() {
         let id = ValueId(i as u32);
@@ -554,7 +717,7 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
         let b = lw.add_buf(v.name.clone(), Elem::F32, rows, v.width);
         lw.val_buf.insert(id, b);
     }
-    lw.att = lw.add_buf("att".into(), Elem::F32, 1, m.hp.ctx);
+    lw.att = lw.add_buf("att".into(), Elem::F32, if cfg.cores > 1 { m.hp.n_head } else { 1 }, m.hp.ctx);
     let prologue = lw.section(&m.prologue, false)?;
     let layer = lw.section(&m.layer, false)?;
     let head = lw.section(&m.head, true)?;
@@ -587,6 +750,8 @@ pub fn lower(m: &Model, cfg: &LowerCfg) -> Result<KernelIr, String> {
         tok_offsets: vec![],
         voice: None,
         hear: None,
+        see: None,
+        decide: None,
         prologue,
         layer,
         head,
@@ -763,13 +928,16 @@ pub fn row_cuts(rows: u32, cores: u32) -> Vec<u32> {
     cuts
 }
 
-/// Multicore plan: every matmul is shared by all cores on static row ranges, every other
-/// kernel runs on core 0, and barriers separate what depends on what. A barrier goes
-/// between serial and shared work (both ways), and inside a run of shared matmuls
-/// whenever a call touches arena memory that an earlier call of the run writes, or
-/// writes memory that it reads (the memory planner reuses space, so overlap is checked
-/// on offsets, not names). A list that ends in shared work ends with a barrier. With one
-/// core the IR is unchanged.
+/// Multicore plan. Shared by all cores: every matmul on static output row ranges, the
+/// DeltaNet and convolution kernels on head / channel ranges, and the per token kernels
+/// whose rows are independent on token ranges of the chunk; every other kernel runs on
+/// core 0. Barriers separate what depends on what: between serial and shared work (both
+/// ways), and inside a run of shared calls whenever a call touches arena memory that an
+/// earlier call of the run writes, or writes memory that it reads, unless both are
+/// token split (each core then touches only its own rows). The memory planner reuses
+/// space, so overlap is checked on offsets, not names. A list that ends in shared work
+/// ends with a barrier. Every value is computed by the same code in the same order as
+/// on one core. With one core the IR is unchanged.
 pub fn plan_cores(mut k: KernelIr) -> Result<KernelIr, String> {
     let cores = k.cfg.cores;
     if cores <= 1 {
@@ -782,11 +950,13 @@ pub fn plan_cores(mut k: KernelIr) -> Result<KernelIr, String> {
     let plan = |k: &KernelIr, calls: &[Call]| -> Result<Vec<Call>, String> {
         let mut out = Vec::with_capacity(calls.len() * 2);
         let mut in_shared = false;
-        let (mut reads, mut writes): (Vec<Mem>, Vec<Mem>) = (vec![], vec![]);
+        // memory touched since the last barrier, and whether by a token split call
+        let mut reads: Vec<(Mem, bool)> = vec![];
+        let mut writes: Vec<(Mem, bool)> = vec![];
         for c in calls {
-            let shared = c.kernel.starts_with("k_matmul_");
             let mut c = c.clone();
-            if shared {
+            let mem = |idx: &[usize]| -> Vec<Mem> { idx.iter().filter_map(|&i| c.args.get(i).and_then(|a| arg_mem(k, a))).collect() };
+            let split = if c.kernel.starts_with("k_matmul_") {
                 let (rows_arg, cols_arg, wplanes) = matmul_layout(c.kernel)?;
                 let int = |i: usize| match c.args.get(i) {
                     Some(Arg::Int(v)) if *v > 0 => Ok(*v as u64),
@@ -795,23 +965,43 @@ pub fn plan_cores(mut k: KernelIr) -> Result<KernelIr, String> {
                 let (rows, cols) = (int(rows_arg)?, int(cols_arg)?);
                 // the output moves by one element per row, each weight plane by its row size
                 let shift: Vec<(usize, u64)> = std::iter::once((0, 1)).chain(wplanes.iter().enumerate().map(|(i, f)| (1 + i, f(cols)))).collect();
-                let r: Vec<_> = c.args.iter().enumerate().filter(|(i, _)| *i != 0).filter_map(|(_, a)| arg_mem(k, a)).collect();
-                let w: Vec<_> = arg_mem(k, &c.args[0]).into_iter().collect();
-                if !in_shared || overlaps(&r, &writes) || overlaps(&w, &writes) || overlaps(&w, &reads) {
+                Some(Split { cuts: row_cuts(rows as u32, cores), shift, rows_arg, kind: SplitKind::Rows })
+            } else if RANGE_SPLIT.contains(&c.kernel) {
+                let n = c.args.len();
+                let hi = match c.args.get(n - 1) {
+                    Some(Arg::Int(v)) if *v > 0 => *v as u32,
+                    _ => return Err(format!("plan_cores: {} has no range count", c.kernel)),
+                };
+                Some(Split { cuts: range_cuts(hi, cores), shift: vec![], rows_arg: usize::MAX, kind: SplitKind::Range { lo: n - 2, hi: n - 1 } })
+            } else if c.per_token && TOKEN_SPLIT.iter().any(|p| c.kernel.starts_with(p)) && written_args(c.kernel).iter().all(|&i| c.args.get(i).and_then(|a| arg_mem(k, a)).is_some()) {
+                Some(Split { cuts: vec![], shift: vec![], rows_arg: usize::MAX, kind: SplitKind::Tokens })
+            } else {
+                None
+            };
+            let Some(split) = split else {
+                if in_shared {
                     out.push(barrier());
                     reads.clear();
                     writes.clear();
+                    in_shared = false;
                 }
-                reads.extend(r);
-                writes.extend(w);
-                c.split = Some(Split { cuts: row_cuts(rows as u32, cores), shift, rows_arg });
-                in_shared = true;
-            } else if in_shared {
+                out.push(c);
+                continue;
+            };
+            let tok = split.kind == SplitKind::Tokens;
+            let wi = written_args(c.kernel);
+            let all: Vec<usize> = (0..c.args.len()).collect();
+            let (r, w) = (mem(&all), mem(wi));
+            let clash = |a: &[Mem], b: &[(Mem, bool)]| b.iter().any(|(m, t)| !(tok && *t) && overlaps(a, std::slice::from_ref(m)));
+            if !in_shared || clash(&r, &writes) || clash(&w, &writes) || clash(&w, &reads) {
                 out.push(barrier());
                 reads.clear();
                 writes.clear();
-                in_shared = false;
             }
+            reads.extend(r.into_iter().map(|m| (m, tok)));
+            writes.extend(w.into_iter().map(|m| (m, tok)));
+            c.split = Some(split);
+            in_shared = true;
             out.push(c);
         }
         if in_shared {
@@ -878,6 +1068,27 @@ pub fn plan_weights(mut k: KernelIr) -> Result<KernelIr, String> {
         }
         h.table_offsets = Some(t);
     }
+    if let Some(v) = &mut k.see {
+        for p in v.weights.iter_mut().flat_map(|w| w.planes.iter_mut()) {
+            off = off.div_ceil(al) * al;
+            p.offset = Some(off);
+            off += p.bytes;
+        }
+        let mut t = [0u64; 4];
+        for (i, len) in [v.patch_w.len(), v.pos.len(), v.cos.len(), v.sin.len()].into_iter().enumerate() {
+            off = off.div_ceil(al) * al;
+            t[i] = off;
+            off += len as u64 * 4;
+        }
+        v.table_offsets = Some(t);
+    }
+    if let Some(d) = &mut k.decide {
+        for w in &mut d.weights {
+            off = off.div_ceil(al) * al;
+            w.plane.offset = Some(off);
+            off += w.plane.bytes;
+        }
+    }
     let total = off.div_ceil(al) * al;
     k.weights_bytes = Some(total);
     k.weights_external = total >= LINK_LIMIT;
@@ -887,6 +1098,47 @@ pub fn plan_weights(mut k: KernelIr) -> Result<KernelIr, String> {
 /// Largest weights.bin that `.incbin` links: assemblers keep a section's size in 32 bits
 /// (Apple's silently wraps it: a 4.95 GB file became 0.66 GB of data).
 pub const LINK_LIMIT: u64 = 1 << 32;
+
+/// Attaches the vision tower (built by `see::lower`); its embeddings must have the
+/// model's width, and the model must place image rows (M-RoPE).
+pub fn add_see(mut k: KernelIr, v: crate::see::SeeIr) -> Result<KernelIr, String> {
+    if v.cores != k.cfg.cores {
+        return Err(format!("vision tower lowered for {} cores, the model runs on {}", v.cores, k.cfg.cores));
+    }
+    if v.hp.n_out != k.hp.dim {
+        return Err(format!("vision tower gives embeddings of {}, the model's dim is {}", v.hp.n_out, k.hp.dim));
+    }
+    if k.hp.mrope.is_none() {
+        return Err("a vision tower needs a text decoder with M-RoPE image positions (qwen35)".into());
+    }
+    if k.voice.is_some() || k.hear.is_some() {
+        return Err("a model with a speech decoder or an audio encoder cannot also have a vision tower".into());
+    }
+    if u64::from(v.hp.n_tok()) > u64::from(k.hp.ctx) {
+        return Err(format!("{} image tokens do not fit a context of {}", v.hp.n_tok(), k.hp.ctx));
+    }
+    k.see = Some(v);
+    Ok(k)
+}
+
+/// Attaches the decision heads (built by `decide::lower`): they need the vision tower
+/// and the image markers of the vocabulary.
+pub fn add_decide(mut k: KernelIr, d: crate::decide::DecideIr) -> Result<KernelIr, String> {
+    if k.see.is_none() {
+        return Err("--decide needs the vision tower (--mmproj with a vision mmproj)".into());
+    }
+    if k.hp.ssm.is_none() {
+        return Err("--decide needs a hybrid DeltaNet backbone (qwen35)".into());
+    }
+    if k.tok.as_ref().and_then(|t| t.vision).is_none() {
+        return Err("--decide: the vocabulary has no <|vision_start|> / <|vision_end|> tokens".into());
+    }
+    if d.dim != k.hp.dim {
+        return Err(format!("decision heads read a hidden state of {}, the model's dim is {}", d.dim, k.hp.dim));
+    }
+    k.decide = Some(d);
+    Ok(k)
+}
 
 /// Attaches the audio encoder (built by `hear::lower`); its embeddings must have the
 /// model's width.
@@ -936,7 +1188,30 @@ impl KernelIr {
     pub fn ctx_bytes(&self) -> u64 {
         // multicore: m_sync first (8 uint32_t / int32_t, three pointers; LP64 targets)
         let sync: &[(u64, u64)] = if self.cfg.cores > 1 { &[(8, SYNC_BYTES)] } else { &[] };
-        let fields = [(4, 4), (4, 4), (4, self.kv.bytes / 2), (4, self.kv.bytes / 2), (4, 4 * self.arena_len(Elem::F32)), (1, self.arena_len(Elem::I8)), (2, 2 * self.arena_len(Elem::U16))];
+        let (conv, state) = self.ssm_bytes();
+        let fields = [
+            (4, 4),
+            (4, 4),
+            (4, if self.hp.mrope.is_some() { 4 + 12 * u64::from(self.cfg.ubatch) } else { 0 }),
+            (4, self.kv.bytes / 2),
+            (4, self.kv.bytes / 2),
+            (4, conv),
+            (4, state),
+            // decision heads: snapshot (pos, rpos, valid, DeltaNet states), question ids,
+            // head rows, question text
+            if self.decide.is_some() && self.cfg.cores > 1 { (8, 16) } else { (1, 0) },
+            (4, if self.decide.is_some() { 12 } else { 0 }),
+            (4, if self.decide.is_some() { conv } else { 0 }),
+            (4, if self.decide.is_some() { state } else { 0 }),
+            (4, if self.decide.is_some() { 12 } else { 0 }),
+            (4, if self.decide.is_some() { conv } else { 0 }),
+            (4, if self.decide.is_some() { state } else { 0 }),
+            (4, self.decide.as_ref().map_or(0, |d| 4 * (u64::from(self.hp.ctx) + u64::from(d.dim) + u64::from(d.width)))),
+            (1, self.decide.as_ref().map_or(0, |d| u64::from(d.text_max))),
+            (4, 4 * self.arena_len(Elem::F32)),
+            (1, self.arena_len(Elem::I8)),
+            (2, 2 * self.arena_len(Elem::U16)),
+        ];
         let mut off = 0u64;
         let mut max_al = 1;
         for &(al, size) in sync.iter().chain(&fields) {
@@ -944,6 +1219,18 @@ impl KernelIr {
             max_al = max_al.max(al);
         }
         off.div_ceil(max_al) * max_al
+    }
+
+    /// Bytes of the DeltaNet convolution inputs and recurrent states in m_ctx (0, 0 for a
+    /// model without DeltaNet layers).
+    pub fn ssm_bytes(&self) -> (u64, u64) {
+        match &self.hp.ssm {
+            None => (0, 0),
+            Some(s) => {
+                let n = u64::from(s.n_recurrent());
+                (n * u64::from(s.conv - 1) * u64::from(s.channels()) * 4, n * u64::from(s.v_heads) * u64::from(s.state) * u64::from(s.state) * 4)
+            }
+        }
     }
 
     pub fn kernels_used(&self) -> BTreeSet<&'static str> {
@@ -1022,6 +1309,21 @@ mod tests {
 
     fn full(m: Model, isa: Isa) -> KernelIr {
         plan_weights(plan_memory(lower(&run_all(m).unwrap(), &cfg(isa)).unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn guarded_ops_lower_to_calls_masked_to_their_layers() {
+        let mut m = tiny(true);
+        m.weights.retain(|w| !(w.key == "ffn_up" && w.layer == Some(1)));
+        let at = m.layer.iter().position(|o| matches!(o, Op::Linear { w, .. } if w.key() == "ffn_up")).unwrap();
+        m.layer[at] = Op::Guarded { mask: 1, op: Box::new(m.layer[at].clone()) };
+        let k = full(q8(m), Isa::Generic);
+        let up: Vec<&Call> = k.layer.iter().filter(|c| c.args.iter().any(|a| matches!(a, Arg::W { key, .. } if key == "ffn_up"))).collect();
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].layers, Some(1));
+        // the shared quantization of ffn_in serves gate (every layer) and up (layer 0): it runs in every layer
+        let quant: Vec<&Call> = k.layer.iter().filter(|c| c.kernel.starts_with("k_quantize")).collect();
+        assert!(quant.iter().any(|c| c.layers.is_none()));
     }
 
     #[test]
@@ -1203,6 +1505,7 @@ mod tests {
                 let mut c = cfg(isa);
                 c.cores = 4;
                 let k = plan_cores(plan_memory(lower(&run_all(m).unwrap(), &c).unwrap()).unwrap()).unwrap();
+                let mut kinds = std::collections::BTreeSet::new();
                 for list in [&k.prologue, &k.layer, &k.head] {
                     let mut in_shared = false;
                     let mut group: Vec<&Call> = vec![];
@@ -1212,29 +1515,42 @@ mod tests {
                             group.clear();
                             continue;
                         }
-                        if c.kernel.starts_with("k_matmul_") {
-                            let s = c.split.as_ref().expect("matmul split");
-                            assert_eq!(s.cuts.len(), 5);
-                            assert!(s.cuts.windows(2).all(|w| w[0] <= w[1]) && s.cuts[..4].iter().all(|x| x % 4 == 0));
-                            // no call of a run touches memory another call of the run writes
-                            let w = arg_mem(&k, &c.args[0]);
-                            for g in &group {
-                                let gw = arg_mem(&k, &g.args[0]);
-                                let gr: Vec<_> = g.args[1..].iter().filter_map(|a| arg_mem(&k, a)).collect();
-                                let r: Vec<_> = c.args[1..].iter().filter_map(|a| arg_mem(&k, a)).collect();
-                                assert!(!overlaps(&w.into_iter().collect::<Vec<_>>(), &gr), "write after read in a run");
-                                assert!(!overlaps(&r, &gw.into_iter().collect::<Vec<_>>()), "read after write in a run");
-                            }
-                            assert!(in_shared || group.is_empty());
-                            in_shared = true;
-                            group.push(c);
-                        } else {
+                        let Some(s) = c.split.as_ref() else {
                             assert!(!in_shared, "serial {} right after shared work without a barrier", c.kernel);
-                            assert!(c.split.is_none());
+                            continue;
+                        };
+                        kinds.insert(format!("{:?}", s.kind).chars().take(4).collect::<String>());
+                        match s.kind {
+                            SplitKind::Rows => {
+                                assert!(c.kernel.starts_with("k_matmul_"));
+                                assert_eq!(s.cuts.len(), 5);
+                                assert!(s.cuts.windows(2).all(|w| w[0] <= w[1]) && s.cuts[..4].iter().all(|x| x % 4 == 0));
+                            }
+                            SplitKind::Tokens => assert!(c.per_token && TOKEN_SPLIT.iter().any(|p| c.kernel.starts_with(p))),
+                            SplitKind::Range { .. } => assert!(RANGE_SPLIT.contains(&c.kernel) && s.cuts.len() == 5),
                         }
+                        if c.kernel.starts_with("k_matmul_") {
+                            assert_eq!(s.kind, SplitKind::Rows, "every matmul is split by rows");
+                        }
+                        // no call of a run touches memory another call of the run writes,
+                        // unless both are token split
+                        let mem = |c: &Call, w: bool| -> Vec<Mem> {
+                            let wi = written_args(c.kernel);
+                            (0..c.args.len()).filter(|i| !w || wi.contains(i)).filter_map(|i| arg_mem(&k, &c.args[i])).collect()
+                        };
+                        for g in &group {
+                            let both_tok = s.kind == SplitKind::Tokens && g.split.as_ref().unwrap().kind == SplitKind::Tokens;
+                            if !both_tok {
+                                assert!(!overlaps(&mem(c, true), &mem(g, false)), "write after read in a run: {} after {}", c.kernel, g.kernel);
+                                assert!(!overlaps(&mem(c, false), &mem(g, true)), "read after write in a run: {} after {}", c.kernel, g.kernel);
+                            }
+                        }
+                        in_shared = true;
+                        group.push(c);
                     }
                     assert!(!in_shared, "list ends in shared work without a barrier");
                 }
+                assert!(kinds.contains("Rows") && kinds.contains("Toke"), "{kinds:?}");
                 assert_eq!(k.head.last().unwrap().kernel, BARRIER);
             }
         }

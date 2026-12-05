@@ -1,0 +1,32 @@
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWrite a Python function that checks if a number is prime.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nExplain in three sentences why the sky is blue.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nGive me a short recipe for pasta with tomato sauce.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+Once upon a time, in a small village near the sea, there lived an old fisherman who
+The theory of general relativity, published by Albert Einstein in 1915, describes
+def fibonacci(n):\n    """Return the n-th Fibonacci number."""\n
+Le Puglie sono una regione dell'Italia meridionale. La città più grande è
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nHow many legs does a spider have?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nTranslate into French: The weather is nice today.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWrite a haiku about the ocean.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWhat is 17 times 23? Show your steps.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nList three uses of copper.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nSummarize the plot of Romeo and Juliet in two sentences.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWrite a Python function that reverses a string.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWhy is the sky blue?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nGive me a short tip for learning a new language.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWhat is the difference between a virus and a bacterium?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nExplain recursion to a ten year old.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nName the planets of the solar system in order.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+The quick brown fox jumps over the lazy dog. The quick brown fox
+In 1969, the Apollo 11 mission landed the first humans on the Moon. The astronauts
+#include <stdio.h>\n\nint main(void) {\n    printf(
+Water boils at 100 degrees Celsius at sea level, but at higher altitudes
+Il Colosseo fu costruito sotto la dinastia flavia ed era usato per
+Der Rhein ist einer der längsten Flüsse Europas und fließt durch
+SELECT name, COUNT(*) FROM orders GROUP BY name ORDER BY
+Photosynthesis is the process by which green plants
+Once there was a robot who wanted to learn how to paint. Every morning it
+The three laws of thermodynamics state that
+1, 1, 2, 3, 5, 8, 13, 21,
+El sistema solar está formado por el Sol y

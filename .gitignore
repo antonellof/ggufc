@@ -1,6 +1,7 @@
 __pycache__/
 .DS_Store
 .venv/
+.venv-vjev/
 *.gguf
 *.npy
 *.o
@@ -20,4 +21,5 @@ tests/parity/llama_tokenize
 examples/prebuilt/*/build/
 tests/parity/llama_vocos
 tests/parity/llama_asr
+tests/parity/llama_vjev
 tests/parity/llama_asr_norepack

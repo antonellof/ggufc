@@ -88,13 +88,15 @@ impl<W: Write> Write for CrcWriter<'_, W> {
 /// Writes the packed weights to `out`; returns the number of bytes written and their
 /// CRC-32 (compiled into the model, so an image that loads its weights separately can
 /// check them before use).
-pub fn pack(g: &Gguf, voice: Option<&Gguf>, k: &KernelIr, out: &mut impl Write) -> Result<(u64, u32), String> {
+/// `voice`: the mmproj GGUF (speech decoder, audio encoder or vision tower); `heads`:
+/// the decision heads GGUF.
+pub fn pack(g: &Gguf, voice: Option<&Gguf>, heads: Option<&Gguf>, k: &KernelIr, out: &mut impl Write) -> Result<(u64, u32), String> {
     let mut cw = CrcWriter { inner: out, crc: 0 };
-    let n = pack_to(g, voice, k, &mut cw)?;
+    let n = pack_to(g, voice, heads, k, &mut cw)?;
     Ok((n, cw.crc))
 }
 
-fn pack_to(g: &Gguf, voice: Option<&Gguf>, k: &KernelIr, out: &mut impl Write) -> Result<u64, String> {
+fn pack_to(g: &Gguf, voice: Option<&Gguf>, heads: Option<&Gguf>, k: &KernelIr, out: &mut impl Write) -> Result<u64, String> {
     let total = k.weights_bytes.ok_or("pack: run plan_weights first")?;
     let mut pos = 0u64;
     let pad = |out: &mut dyn Write, pos: &mut u64, to: u64| -> Result<(), String> {
@@ -195,6 +197,48 @@ fn pack_to(g: &Gguf, voice: Option<&Gguf>, k: &KernelIr, out: &mut impl Write) -
             let bytes: Vec<u8> = t.iter().flat_map(|f| f.to_le_bytes()).collect();
             out.write_all(&bytes).map_err(|e| e.to_string())?;
             pos += bytes.len() as u64;
+        }
+    }
+    if let Some(v) = &k.see {
+        let vg = voice.ok_or("pack: the model has a vision tower but no mmproj GGUF was given")?;
+        for w in &v.weights {
+            let t = vg.tensor(&w.src).map_err(|e| e.to_string())?;
+            if t.info.ty != w.ty || t.info.dims != w.dims {
+                return Err(format!("pack: vision tower tensor '{}' changed since lowering", w.src));
+            }
+            for p in &w.planes {
+                pad(out, &mut pos, p.offset.ok_or("pack: vision tower weight without offset")?)?;
+                let bytes: Vec<u8> = match (w.ty, p.plane) {
+                    (GgmlType::F32, Plane::F) => t.data.to_vec(),
+                    (GgmlType::Q8_0, Plane::Q) => t.blocks().flat_map(|b| b[2..34].iter().copied()).collect(),
+                    (GgmlType::Q8_0, Plane::D) => t.blocks().flat_map(|b| b[0..2].iter().copied()).collect(),
+                    (ty, plane) => return Err(format!("pack: no vision tower layout for {ty} plane {plane:?}")),
+                };
+                if bytes.len() as u64 != p.bytes {
+                    return Err(format!("pack: '{}' plane {:?} is {} bytes, planned {}", w.src, p.plane, bytes.len(), p.bytes));
+                }
+                out.write_all(&bytes).map_err(|e| e.to_string())?;
+                pos += p.bytes;
+            }
+        }
+        let offs = v.table_offsets.ok_or("pack: run plan_weights first")?;
+        for (off, t) in offs.into_iter().zip([&v.patch_w, &v.pos, &v.cos, &v.sin]) {
+            pad(out, &mut pos, off)?;
+            let bytes: Vec<u8> = t.iter().flat_map(|f| f.to_le_bytes()).collect();
+            out.write_all(&bytes).map_err(|e| e.to_string())?;
+            pos += bytes.len() as u64;
+        }
+    }
+    if let Some(d) = &k.decide {
+        let hg = heads.ok_or("pack: the model has decision heads but no heads GGUF was given")?;
+        for w in &d.weights {
+            let t = hg.tensor(&w.src).map_err(|e| e.to_string())?;
+            if t.info.ty != GgmlType::F32 || t.info.dims != w.dims || t.data.len() as u64 != w.plane.bytes {
+                return Err(format!("pack: decision head tensor '{}' changed since lowering", w.src));
+            }
+            pad(out, &mut pos, w.plane.offset.ok_or("pack: decision head weight without offset")?)?;
+            out.write_all(t.data).map_err(|e| e.to_string())?;
+            pos += w.plane.bytes;
         }
     }
     pad(out, &mut pos, total)?;

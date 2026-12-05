@@ -19,30 +19,42 @@ pub fn run(name: &str, m: Model) -> PassResult {
     }
 }
 
-fn matrix(m: &Model, r: &WRef, what: &str) -> Result<(u32, u32), String> {
-    for l in 0..m.hp.n_layer.max(1) {
-        let w = m.weight(r, l).ok_or_else(|| format!("{what}: weight '{}' layer {l} is missing", r.key()))?;
-        if w.dims.len() != 2 {
-            return Err(format!("{what}: weight '{}' must be 2D, is {:?}", w.src, w.dims));
-        }
-        let w0 = m.weight(r, 0).or(m.weight(r, l)).unwrap();
-        if w.dims != w0.dims {
-            return Err(format!("{what}: '{}' has shape {:?}, other layers {:?}", w.src, w.dims, w0.dims));
-        }
-        if matches!(r, WRef::Global(_)) {
-            break;
-        }
+/// Layers of `mask` (all layers for a global weight: checked once).
+fn layers_of(m: &Model, r: &WRef, mask: u64) -> Vec<u32> {
+    match r {
+        WRef::Global(_) => vec![0],
+        WRef::Layer(_) => (0..m.hp.n_layer.max(1)).filter(|l| *l >= 64 || mask >> l & 1 == 1).collect(),
     }
-    let w = m.weight(r, 0).unwrap();
-    Ok((w.dims[0] as u32, w.dims[1] as u32))
 }
 
-fn vector(m: &Model, r: &WRef, what: &str) -> Result<u32, String> {
-    let w = m.weight(r, 0).ok_or_else(|| format!("{what}: weight '{}' is missing", r.key()))?;
-    if w.dims.len() != 1 {
-        return Err(format!("{what}: weight '{}' must be 1D, is {:?}", w.src, w.dims));
+/// Shape of a weight, the same in every layer of `mask`, present in each of them.
+fn shape(m: &Model, r: &WRef, what: &str, mask: u64) -> Result<Vec<u64>, String> {
+    let mut first: Option<&Vec<u64>> = None;
+    for l in layers_of(m, r, mask) {
+        let w = m.weight(r, l).ok_or_else(|| format!("{what}: weight '{}' layer {l} is missing", r.key()))?;
+        match first {
+            None => first = Some(&w.dims),
+            Some(d) if *d != w.dims => return Err(format!("{what}: '{}' has shape {:?}, other layers {d:?}", w.src, w.dims)),
+            _ => {}
+        }
     }
-    Ok(w.dims[0] as u32)
+    first.cloned().ok_or_else(|| format!("{what}: no layer runs it"))
+}
+
+fn matrix(m: &Model, r: &WRef, what: &str, mask: u64) -> Result<(u32, u32), String> {
+    let d = shape(m, r, what, mask)?;
+    if d.len() != 2 {
+        return Err(format!("{what}: weight '{}' must be 2D, is {d:?}", r.key()));
+    }
+    Ok((d[0] as u32, d[1] as u32))
+}
+
+fn vector(m: &Model, r: &WRef, what: &str, mask: u64) -> Result<u32, String> {
+    let d = shape(m, r, what, mask)?;
+    if d.len() != 1 {
+        return Err(format!("{what}: weight '{}' must be 1D, is {d:?}", r.key()));
+    }
+    Ok(d[0] as u32)
 }
 
 /// Sets the width of every value from the weights and checks every op's shapes against
@@ -57,8 +69,21 @@ pub fn infer_shapes(mut m: Model) -> PassResult {
     {
         return Err(format!("rope_freqs has {} values, expected rope_dim / 2 = {}", f.len(), hp.rope_dim / 2));
     }
-    if hp.rope_dim != hp.head_dim {
-        return Err(format!("partial rotary embedding (rope_dim {} < head_dim {}) is not supported", hp.rope_dim, hp.head_dim));
+    if hp.rope_dim > hp.head_dim || !hp.rope_dim.is_multiple_of(2) || (hp.rope_dim != hp.head_dim && hp.rope_kind != RopeKind::Neox) {
+        return Err(format!("rotary embedding over {} of head_dim {} dims is not supported (partial: NEOX only)", hp.rope_dim, hp.head_dim));
+    }
+    if let Some(s) = hp.mrope
+        && (hp.rope_kind != RopeKind::Neox || s.iter().sum::<u32>() != hp.rope_dim / 2 || hp.rope_freqs.is_some())
+    {
+        return Err(format!("M-RoPE sections {s:?} need NEOX RoPE without rope_freqs, summing to rope_dim / 2 = {}", hp.rope_dim / 2));
+    }
+    if let Some(ss) = &hp.ssm {
+        if hp.n_layer > 64 {
+            return Err(format!("a hybrid model of {} layers is not supported (up to 64)", hp.n_layer));
+        }
+        if ss.conv < 2 || ss.state == 0 || ss.state > 512 || ss.k_heads == 0 || ss.v_heads % ss.k_heads != 0 {
+            return Err(format!("unsupported DeltaNet sizes {ss:?}"));
+        }
     }
     if hp.ctx == 0 || hp.ctx > hp.train_ctx {
         return Err(format!("ctx {} must be in 1..={} (training context)", hp.ctx, hp.train_ctx));
@@ -71,8 +96,21 @@ pub fn infer_shapes(mut m: Model) -> PassResult {
             w => Ok(w),
         }
     };
+    let all = if hp.n_layer >= 64 { u64::MAX } else { (1u64 << hp.n_layer) - 1 };
     for op in &ops {
         let text = m.op_text(op);
+        let (op, mask) = match op {
+            Op::Guarded { mask, op } => {
+                if matches!(**op, Op::Guarded { .. }) {
+                    return Err(format!("{text}: nested guard"));
+                }
+                if *mask == 0 || *mask & !all != 0 {
+                    return Err(format!("{text}: mask selects no layer or layers past {}", hp.n_layer));
+                }
+                (&**op, *mask)
+            }
+            o => (o, all),
+        };
         let set = |width: &mut Vec<u32>, id: ValueId, w: u32| -> Result<(), String> {
             let cur = &mut width[id.0 as usize];
             if *cur != 0 && *cur != w {
@@ -83,14 +121,14 @@ pub fn infer_shapes(mut m: Model) -> PassResult {
         };
         match op {
             Op::Embed { out, table } => {
-                let (cols, rows) = matrix(&m, table, &text)?;
+                let (cols, rows) = matrix(&m, table, &text, mask)?;
                 if rows != hp.vocab || cols != hp.dim {
                     return Err(format!("{text}: table is {cols}x{rows}, expected {}x{}", hp.dim, hp.vocab));
                 }
                 set(&mut width, *out, cols)?;
             }
             Op::RmsNorm { out, x, w } => {
-                let n = vector(&m, w, &text)?;
+                let n = vector(&m, w, &text, mask)?;
                 let xw = get(&width, *x, &text)?;
                 if n != xw {
                     return Err(format!("{text}: norm weight has {n} elements, input has {xw}"));
@@ -98,18 +136,72 @@ pub fn infer_shapes(mut m: Model) -> PassResult {
                 set(&mut width, *out, xw)?;
             }
             Op::Linear { out, x, w, bias } => {
-                let (cols, rows) = matrix(&m, w, &text)?;
+                let (cols, rows) = matrix(&m, w, &text, mask)?;
                 let xw = get(&width, *x, &text)?;
                 if cols != xw {
                     return Err(format!("{text}: weight has {cols} columns, input has {xw}"));
                 }
                 if let Some(b) = bias {
-                    let n = vector(&m, b, &text)?;
+                    let n = vector(&m, b, &text, mask)?;
                     if n != rows {
                         return Err(format!("{text}: bias has {n} elements, weight has {rows} rows"));
                     }
                 }
                 set(&mut width, *out, rows)?;
+            }
+            Op::Guarded { .. } => unreachable!("unwrapped above"),
+            Op::Slice { out, x, offset, n } => {
+                let xw = get(&width, *x, &text)?;
+                if *n == 0 || offset + n > xw {
+                    return Err(format!("{text}: slice past width {xw}"));
+                }
+                set(&mut width, *out, *n)?;
+            }
+            Op::SplitHeads { a, b, x, heads, d } => {
+                let xw = get(&width, *x, &text)?;
+                if heads * 2 * d != xw {
+                    return Err(format!("{text}: {heads} heads of 2 x {d} do not cover width {xw}"));
+                }
+                set(&mut width, *a, heads * d)?;
+                set(&mut width, *b, heads * d)?;
+            }
+            Op::SigmoidMul { x, gate } => {
+                let (a, b) = (get(&width, *x, &text)?, get(&width, *gate, &text)?);
+                if a != b {
+                    return Err(format!("{text}: widths {a} and {b}"));
+                }
+            }
+            Op::SsmConv { out, x, w } => {
+                let ss = hp.ssm.as_ref().ok_or_else(|| format!("{text}: model has no DeltaNet sizes"))?;
+                if mask & !ss.recurrent != 0 {
+                    return Err(format!("{text}: runs in a layer that is not a DeltaNet layer"));
+                }
+                let (taps, ch) = matrix(&m, w, &text, mask)?;
+                let xw = get(&width, *x, &text)?;
+                if taps != ss.conv || ch != ss.channels() || xw != ch {
+                    return Err(format!("{text}: conv weight {taps}x{ch}, input {xw}, expected {}x{}", ss.conv, ss.channels()));
+                }
+                set(&mut width, *out, ch)?;
+            }
+            Op::DeltaNet { out, qkv, z, beta, alpha, a, dt, norm } => {
+                let ss = hp.ssm.as_ref().ok_or_else(|| format!("{text}: model has no DeltaNet sizes"))?;
+                if mask & !ss.recurrent != 0 {
+                    return Err(format!("{text}: runs in a layer that is not a DeltaNet layer"));
+                }
+                let want = [(*qkv, ss.channels()), (*z, ss.inner()), (*beta, ss.v_heads), (*alpha, ss.v_heads)];
+                for (id, wd) in want {
+                    let got = get(&width, id, &text)?;
+                    if got != wd {
+                        return Err(format!("{text}: input '{}' width {got}, expected {wd}", m.value(id).name));
+                    }
+                }
+                for (r, n) in [(a, ss.v_heads), (dt, ss.v_heads), (norm, ss.state)] {
+                    let got = vector(&m, r, &text, mask)?;
+                    if got != n {
+                        return Err(format!("{text}: '{}' has {got} elements, expected {n}", r.key()));
+                    }
+                }
+                set(&mut width, *out, ss.inner())?;
             }
             Op::Rope { x, heads } => {
                 let xw = get(&width, *x, &text)?;
@@ -122,7 +214,7 @@ pub fn infer_shapes(mut m: Model) -> PassResult {
                 if heads * hp.head_dim != xw {
                     return Err(format!("{text}: {heads} heads of {} do not cover width {xw}", hp.head_dim));
                 }
-                let n = vector(&m, w, &text)?;
+                let n = vector(&m, w, &text, mask)?;
                 if n != hp.head_dim {
                     return Err(format!("{text}: head norm weight has {n} elements, head_dim is {}", hp.head_dim));
                 }
@@ -220,8 +312,15 @@ pub fn tie_weights(mut m: Model) -> PassResult {
             *k = to.clone();
         }
     };
-    for op in m.prologue.iter_mut().chain(m.layer.iter_mut()).chain(m.head.iter_mut()) {
+    fn fix_op(op: &mut Op, fix: &dyn Fn(&mut WRef)) {
         match op {
+            Op::Guarded { op, .. } => fix_op(op, fix),
+            Op::SsmConv { w, .. } => fix(w),
+            Op::DeltaNet { a, dt, norm, .. } => {
+                fix(a);
+                fix(dt);
+                fix(norm);
+            }
             Op::Embed { table, .. } => fix(table),
             Op::RmsNorm { w, .. } | Op::HeadNorm { w, .. } => fix(w),
             Op::Linear { w, bias, .. } => {
@@ -233,14 +332,18 @@ pub fn tie_weights(mut m: Model) -> PassResult {
             _ => {}
         }
     }
+    for op in m.prologue.iter_mut().chain(m.layer.iter_mut()).chain(m.head.iter_mut()) {
+        fix_op(op, &fix);
+    }
     Ok(m)
 }
 
-/// KV cache: f32, [layer][ctx][n_kv_head * head_dim] for k and v.
+/// KV cache: f32, [kv layer][ctx][n_kv_head * head_dim] for k and v; attention layers only.
 pub fn plan_kv_cache(mut m: Model) -> PassResult {
     let row = m.hp.n_kv_head * m.hp.head_dim;
-    let bytes = 2 * u64::from(m.hp.n_layer) * u64::from(m.hp.ctx) * u64::from(row) * 4;
-    m.kv = Some(KvPlan { ty: KvType::F32, row, bytes });
+    let layers = m.hp.n_kv_layers();
+    let bytes = 2 * u64::from(layers) * u64::from(m.hp.ctx) * u64::from(row) * 4;
+    m.kv = Some(KvPlan { ty: KvType::F32, row, layers, bytes });
     Ok(m)
 }
 
@@ -264,6 +367,28 @@ pub fn rope_pair(kind: RopeKind, i: u32, head_dim: u32) -> (u32, u32) {
 mod tests {
     use super::*;
     use crate::testmodel::tiny;
+
+    /// tiny() with ffn_up of layer 1 removed and its op guarded to layer 0.
+    fn guarded_up(mask: u64) -> Model {
+        let mut m = tiny(true);
+        m.weights.retain(|w| !(w.key == "ffn_up" && w.layer == Some(1)));
+        let at = m.layer.iter().position(|o| matches!(o, Op::Linear { w, .. } if w.key() == "ffn_up")).unwrap();
+        let op = m.layer[at].clone();
+        m.layer[at] = Op::Guarded { mask, op: Box::new(op) };
+        m
+    }
+
+    #[test]
+    fn guarded_ops_need_their_weights_only_in_their_layers() {
+        let m = infer_shapes(guarded_up(0b01)).unwrap();
+        assert!(m.op_text(m.layer.iter().find(|o| matches!(o, Op::Guarded { .. })).unwrap()).starts_with("[layers 0x1] up = linear"));
+        assert!(infer_shapes(guarded_up(0b10)).unwrap_err().contains("layer 1 is missing"));
+        assert!(infer_shapes(guarded_up(0b100)).unwrap_err().contains("past"));
+        let mut nested = guarded_up(0b01);
+        let at = nested.layer.iter().position(|o| matches!(o, Op::Guarded { .. })).unwrap();
+        nested.layer[at] = Op::Guarded { mask: 1, op: Box::new(nested.layer[at].clone()) };
+        assert!(infer_shapes(nested).unwrap_err().contains("nested guard"));
+    }
 
     #[test]
     fn infer_shapes_sets_every_width() {

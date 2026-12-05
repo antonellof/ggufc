@@ -38,6 +38,9 @@ pub enum PreTok {
     /// [\p{L}\p{N}_] and of anything else; BPE over raw UTF-8 characters (no byte
     /// level mapping), a final symbol that is not a token becomes the unknown token.
     Soprano,
+    /// llama.cpp LLAMA_VOCAB_PRE_TYPE_QWEN35: the Qwen2 rule with letter runs of
+    /// [\p{L}\p{M}] (combining marks join words).
+    Qwen35,
 }
 
 impl PreTok {
@@ -47,6 +50,7 @@ impl PreTok {
             PreTok::Qwen2 => 2,
             PreTok::Llama3 => 3,
             PreTok::Soprano => 4,
+            PreTok::Qwen35 => 5,
         }
     }
 }
@@ -79,6 +83,9 @@ pub struct TokIr {
     /// Audio input markers (<|audio_start|>, <|audio_end|>) of a speech recognizer's
     /// vocabulary: the audio embeddings go between them.
     pub audio: Option<[u32; 2]>,
+    /// Image input markers (<|vision_start|>, <|vision_end|>) of a vision language
+    /// model's vocabulary: the image rows go between them.
+    pub vision: Option<[u32; 2]>,
     pub chat: Chat,
     pub offsets: Vec<u32>,
     pub bytes: Vec<u8>,
@@ -183,12 +190,20 @@ fn chat_from_template(t: &str, ids: &HashMap<&str, u32>) -> Result<Chat, String>
         return llama3_chat(t, ids);
     }
     let has = |s: &str| t.contains(s);
+    // Qwen3.5: content rendered by a macro and trimmed; the generation prompt opens an
+    // empty think block unless enable_thinking is true (the decision models' layout)
+    let qwen35 = has("{%- set content = render_content(message.content, true)|trim %}")
+        && has("{{- '<|im_start|>' + message.role + '\\n' + content + '<|im_end|>' + '\\n' }}")
+        && has("{{- '<|im_start|>assistant\\n' }}")
+        && has("{%- if enable_thinking is defined and enable_thinking is true %}")
+        && has("{{- '<think>\\n\\n</think>\\n\\n' }}");
     let chatml = has("<|im_start|>")
         && has("<|im_end|>")
         && (has("'<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>' + '\n'")
             || has("'<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>' + '\\n'")
             // Qwen3-ASR: the turn in two statements
-            || (has("{{- '<|im_start|>' + message.role + '\\n' -}}") && has("{{- message.content + '<|im_end|>\\n' -}}")));
+            || (has("{{- '<|im_start|>' + message.role + '\\n' -}}") && has("{{- message.content + '<|im_end|>\\n' -}}"))
+            || qwen35);
     if !chatml {
         return Err("chat template: only ChatML templates are supported (no '<|im_start|>' + role + content + '<|im_end|>' pattern found)".into());
     }
@@ -223,11 +238,11 @@ fn chat_from_template(t: &str, ids: &HashMap<&str, u32>) -> Result<Chat, String>
     Ok(Chat {
         system: "<|im_start|>system\n".into(),
         user: "<|im_start|>user\n".into(),
-        assistant: "<|im_start|>assistant\n".into(),
+        assistant: if qwen35 { "<|im_start|>assistant\n<think>\n\n</think>\n\n".into() } else { "<|im_start|>assistant\n".into() },
         end: "<|im_end|>\n".into(),
         default_system,
         eot,
-        trim: false,
+        trim: qwen35,
     })
 }
 
@@ -240,7 +255,8 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         Some("qwen2") => PreTok::Qwen2,
         Some("llama-bpe") => PreTok::Llama3,
         Some("soprano") => PreTok::Soprano,
-        other => return Err(format!("pre-tokenizer {other:?} is not supported (supported: smollm, qwen2, llama-bpe, soprano)")),
+        Some("qwen35") => PreTok::Qwen35,
+        other => return Err(format!("pre-tokenizer {other:?} is not supported (supported: smollm, qwen2, llama-bpe, soprano, qwen35)")),
     };
     if t.add_eos == Some(true) {
         return Err("tokenizers that add EOS are not supported".into());
@@ -402,7 +418,11 @@ pub fn build(t: &Tokenizer) -> Result<TokIr, String> {
         (Some(&a), Some(&b)) => Some([a, b]),
         _ => None,
     };
-    Ok(TokIr { pre, vocab, eos, unk, tts, audio, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
+    let vision = match (ids.get("<|vision_start|>"), ids.get("<|vision_end|>")) {
+        (Some(&a), Some(&b)) => Some([a, b]),
+        _ => None,
+    };
+    Ok(TokIr { pre, vocab, eos, unk, tts, audio, vision, chat, offsets, bytes, kind, byte_token, merges, n_merges: pairs.len() as u32, special, vocab_hash: vtab })
 }
 
 fn le(v: &[u32]) -> Vec<u8> {

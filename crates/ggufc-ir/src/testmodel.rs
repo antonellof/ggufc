@@ -18,6 +18,8 @@ pub fn tiny(tied: bool) -> Model {
         rope_base: 10000.0,
         rope_kind: RopeKind::Norm,
         rope_freqs: None,
+        ssm: None,
+        mrope: None,
         norm_eps: 1e-5,
         train_ctx: 64,
         ctx: 32,

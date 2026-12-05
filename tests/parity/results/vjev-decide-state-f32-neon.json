@@ -1,0 +1,101 @@
+{
+ "questions": [
+  {
+   "id": "car__state",
+   "ids_equal": true,
+   "p": 0.710103571,
+   "p_head_f64": 0.7101035840873784,
+   "p_truth": 0.7101054191589355,
+   "head_err": 1.3087378403220384e-08,
+   "kl": 8.296266594326804e-12,
+   "same_decision": true,
+   "frame_ms": 9363.5,
+   "question_ms": 966.3
+  },
+  {
+   "id": "car_curve__state",
+   "ids_equal": true,
+   "p": 0.778700948,
+   "p_head_f64": 0.7787009499297984,
+   "p_truth": 0.778700590133667,
+   "head_err": 1.9297984321653416e-09,
+   "kl": 3.715730180758265e-13,
+   "same_decision": true,
+   "frame_ms": 9346.0,
+   "question_ms": 892.6
+  },
+  {
+   "id": "clear__state",
+   "ids_equal": true,
+   "p": 0.653447926,
+   "p_head_f64": 0.6534479160939037,
+   "p_truth": 0.6534473299980164,
+   "head_err": 9.906096276601772e-09,
+   "kl": 7.843490470161893e-13,
+   "same_decision": true,
+   "frame_ms": 9275.8,
+   "question_ms": 916.8
+  },
+  {
+   "id": "curve_l__state",
+   "ids_equal": true,
+   "p": 0.466945708,
+   "p_head_f64": 0.4669456902642045,
+   "p_truth": 0.46694546937942505,
+   "head_err": 1.773579549890769e-08,
+   "kl": 1.1434032025229093e-13,
+   "same_decision": true,
+   "frame_ms": 9368.4,
+   "question_ms": 954.5
+  },
+  {
+   "id": "curve_r__state",
+   "ids_equal": true,
+   "p": 0.651863456,
+   "p_head_f64": 0.6518634251398389,
+   "p_truth": 0.6518658995628357,
+   "head_err": 3.0860161093215766e-08,
+   "kl": 1.3155668255176989e-11,
+   "same_decision": true,
+   "frame_ms": 9333.1,
+   "question_ms": 911.1
+  },
+  {
+   "id": "green__state",
+   "ids_equal": true,
+   "p": 0.758663058,
+   "p_head_f64": 0.7586630759779179,
+   "p_truth": 0.7586629390716553,
+   "head_err": 1.7977917932121557e-08,
+   "kl": 3.860225054244948e-14,
+   "same_decision": true,
+   "frame_ms": 9287.3,
+   "question_ms": 875.1
+  },
+  {
+   "id": "person__state",
+   "ids_equal": true,
+   "p": 0.486578912,
+   "p_head_f64": 0.4865789163118524,
+   "p_truth": 0.4865783452987671,
+   "head_err": 4.311852430660679e-09,
+   "kl": 6.427315372515495e-13,
+   "same_decision": true,
+   "frame_ms": 9356.2,
+   "question_ms": 1001.6
+  },
+  {
+   "id": "red__state",
+   "ids_equal": true,
+   "p": 0.502954721,
+   "p_head_f64": 0.5029547026922331,
+   "p_truth": 0.5029528141021729,
+   "head_err": 1.830776696909453e-08,
+   "kl": 7.272798761507736e-12,
+   "same_decision": true,
+   "frame_ms": 9296.5,
+   "question_ms": 858.8
+  }
+ ],
+ "pass": true
+}

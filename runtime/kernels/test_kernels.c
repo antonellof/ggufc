@@ -252,7 +252,7 @@ static void test_f16(void) {
     }
 }
 
-static float KC[600 * 192], VC[600 * 192], Q[576], A1[600], A2[600], OA[576], OB[576], S1[2000], S2[2000];
+static float KC[600 * 768], VC[600 * 768], Q[2304], A1[600], A2[9 * 600], OA[2304], OB[2304], S1[2000], S2[2000];
 
 static void test_expf_softmax_swiglu(void) {
     double worst = 0;
@@ -284,22 +284,51 @@ static void test_expf_softmax_swiglu(void) {
     }
 }
 
-static void test_attn(int n_pos) {
-    const int nh = 9, nkv = 3, hd = 64, stride = nkv * hd;
+static void test_attn(int n_pos, int hd, int h0, int h1) {
+    const int nh = 9, nkv = 3, stride = nkv * hd;
     for (int i = 0; i < n_pos * stride; i++) {
         KC[i] = frand();
         VC[i] = frand();
     }
     for (int i = 0; i < nh * hd; i++) Q[i] = 2.0f * frand();
-    k_attn_generic(OA, Q, KC, VC, A1, n_pos, nh, nkv, hd, stride, 0.125f);
-    k_attn64_neon(OB, Q, KC, VC, A2, n_pos, nh, nkv, stride, 0.125f);
+    for (int i = 0; i < nh * hd; i++) OA[i] = OB[i] = 0.0f;
+    k_attn_generic(OA, Q, KC, VC, A1, n_pos, nh, nkv, hd, stride, 0.125f, 0, h0, h1);
+    if (hd == 64) k_attn64_neon(OB, Q, KC, VC, A2, n_pos, nh, nkv, stride, 0.125f, n_pos, h0, h1);
+    else k_attn_neon(OB, Q, KC, VC, A2, n_pos, nh, nkv, hd, stride, 0.125f, n_pos, h0, h1);
     for (int h = 0; h < nh; h++) {
         for (int d = 0; d < hd; d++) { /* magnitude: sum_j p_j |v_jd|, p recomputed for head h */
             double mag = 0;
             const int g = h / (nh / nkv);
             for (int j = 0; j < n_pos; j++) mag += fabs(VC[j * stride + g * hd + d]) / n_pos;
-            check("attn64", 1, nh, n_pos, fabs((double)OA[h * hd + d] - OB[h * hd + d]), mag);
+            check("attn", hd, nh, n_pos, fabs((double)OA[h * hd + d] - OB[h * hd + d]), mag);
         }
+    }
+}
+
+/* DeltaNet: NEON against generic over several tokens (the state carries), odd sizes
+ * and a head range. Tolerance relative to the magnitude of the output terms. */
+static float DQKV[3 * 6 * 70], DZ[6 * 70], DB[6], DA[6], DAA[6], DDT[6], DN[70], DY1[6 * 70], DY2[6 * 70];
+static float DS1[6 * 70 * 70], DS2[6 * 70 * 70];
+static void test_delta_net(int hk, int hv, int s, int h0, int h1) {
+    for (int i = 0; i < hv * s * s; i++) DS1[i] = DS2[i] = 0.1f * frand();
+    for (int i = 0; i < s; i++) DN[i] = 1.0f + 0.1f * frand();
+    for (int h = 0; h < hv; h++) {
+        DA[h] = -0.5f - 0.5f * frand() * frand();
+        DDT[h] = 0.3f * frand();
+    }
+    for (int t = 0; t < 5; t++) {
+        for (int i = 0; i < (2 * hk + hv) * s; i++) DQKV[i] = frand();
+        for (int i = 0; i < hv * s; i++) DZ[i] = 2.0f * frand();
+        for (int h = 0; h < hv; h++) {
+            DB[h] = 2.0f * frand();
+            DAA[h] = 2.0f * frand();
+            DY1[h * s] = DY2[h * s] = 0.0f;
+        }
+        k_delta_net_generic(DY1, DQKV, DZ, DB, DAA, DA, DDT, DN, DS1, hk, hv, s, 1e-6f, h0, h1);
+        k_delta_net_neon(DY2, DQKV, DZ, DB, DAA, DA, DDT, DN, DS2, hk, hv, s, 1e-6f, h0, h1);
+        for (int i = h0 * s; i < h1 * s; i++) check("delta_net y", hv, s, t, fabs((double)DY1[i] - DY2[i]), 1.0);
+        for (int i = h0 * s * s; i < h1 * s * s; i++) check("delta_net S", hv, s, t, fabs((double)DS1[i] - DS2[i]), 1.0);
+        for (int i = 0; i < h0 * s * s; i++) check("delta_net S untouched", hv, s, t, fabs((double)DS1[i] - DS2[i]), 1e-30);
     }
 }
 
@@ -312,8 +341,18 @@ int main(void) {
     int cases = 0;
     test_f16();
     test_expf_softmax_swiglu();
+    static const int dn_s[] = {1, 3, 4, 7, 8, 13, 16, 64, 70};
+    for (unsigned i = 0; i < sizeof(dn_s) / sizeof(dn_s[0]); i++, cases += 2) {
+        test_delta_net(2, 6, dn_s[i], 0, 6);
+        test_delta_net(3, 6, dn_s[i], 2, 5);
+    }
     static const int npos[] = {1, 2, 3, 5, 17, 64, 100, 257, 600};
-    for (unsigned i = 0; i < sizeof(npos) / sizeof(npos[0]); i++, cases++) test_attn(npos[i]);
+    static const int hds[] = {64, 256, 4, 12, 7, 68};
+    for (unsigned i = 0; i < sizeof(npos) / sizeof(npos[0]); i++)
+        for (unsigned j = 0; j < sizeof(hds) / sizeof(hds[0]); j++, cases += 2) {
+            test_attn(npos[i], hds[j], 0, 9);
+            test_attn(npos[i], hds[j], 2, 7);
+        }
     for (unsigned a = 0; a < sizeof(nbs) / sizeof(nbs[0]); a++)
         for (unsigned r = 0; r < sizeof(f32_rows) / sizeof(f32_rows[0]); r++)
             for (unsigned c = 0; c < sizeof(f32_cols) / sizeof(f32_cols[0]); c++, cases++)

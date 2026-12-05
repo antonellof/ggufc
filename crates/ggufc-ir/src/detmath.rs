@@ -66,7 +66,12 @@ const TWO_OVER_PI: f64 = f64::from_bits(0x3fe4_5f30_6dc9_c883);
 
 /// (sin x, cos x) rounded to f32, for |x| < 2^19.
 pub fn sin_cos_f32(x: f32) -> (f32, f32) {
-    let x = x as f64;
+    let (s, c) = sin_cos64(x as f64);
+    (s as f32, c as f32)
+}
+
+/// (sin x, cos x) in f64 (a few ulp), for |x| < 2^19.
+pub fn sin_cos64(x: f64) -> (f64, f64) {
     assert!(x.abs() < (1u64 << 19) as f64, "sin_cos argument out of range: {x}");
     let k = (x * TWO_OVER_PI).round();
     let r = ((x - k * PIO2_1) - k * PIO2_2) - k * PIO2_3; // |r| <= pi/4 + tiny
@@ -80,13 +85,12 @@ pub fn sin_cos_f32(x: f32) -> (f32, f32) {
         s += ts;
         c += tc;
     }
-    let (sin, cos) = match (k as i64).rem_euclid(4) {
+    match (k as i64).rem_euclid(4) {
         0 => (s, c),
         1 => (c, -s),
         2 => (-s, -c),
         _ => (-c, s),
-    };
-    (sin as f32, cos as f32)
+    }
 }
 
 #[cfg(test)]

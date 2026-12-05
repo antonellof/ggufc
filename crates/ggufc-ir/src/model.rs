@@ -35,6 +35,77 @@ pub struct HParams {
     pub train_ctx: u32,
     /// Context of the generated model (`--ctx`).
     pub ctx: u32,
+    /// Gated DeltaNet linear attention (qwen35): the recurrent layers and their sizes.
+    /// None: every layer is an attention layer.
+    pub ssm: Option<SsmHp>,
+    /// Interleaved M-RoPE sections (qwen35, llama.cpp IMROPE): rotary pair i takes its
+    /// angle from the t, y or x position by i % 3 within 3 * section. Text rows have equal
+    /// positions (plain NEOX); image rows (m_eval_image) do not. None: plain RoPE.
+    pub mrope: Option<[u32; 4]>,
+}
+
+/// Sizes of the gated DeltaNet layers of a hybrid model (qwen35).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsmHp {
+    /// Taps of the causal depthwise convolution (`ssm.conv_kernel`).
+    pub conv: u32,
+    /// Head size of q, k and v and side of each head's state matrix (`ssm.state_size`).
+    pub state: u32,
+    /// Heads of q and k (`ssm.group_count`) and of v (`ssm.time_step_rank`).
+    pub k_heads: u32,
+    pub v_heads: u32,
+    /// Bit l set: layer l is a DeltaNet layer (no KV cache), else an attention layer.
+    pub recurrent: u64,
+}
+
+impl SsmHp {
+    /// Channels of the convolution: q, k and v.
+    pub fn channels(&self) -> u32 {
+        2 * self.k_heads * self.state + self.v_heads * self.state
+    }
+    pub fn inner(&self) -> u32 {
+        self.v_heads * self.state
+    }
+    pub fn n_recurrent(&self) -> u32 {
+        self.recurrent.count_ones()
+    }
+}
+
+impl HParams {
+    /// Layers with a KV cache (all but the DeltaNet layers).
+    pub fn n_kv_layers(&self) -> u32 {
+        self.n_layer - self.ssm.as_ref().map_or(0, SsmHp::n_recurrent)
+    }
+    /// KV slot of each layer (attention layers in order; DeltaNet layers get 0, unused).
+    pub fn kv_slots(&self) -> Vec<u32> {
+        let rec = self.ssm.as_ref().map_or(0, |s| s.recurrent);
+        let mut n = 0;
+        (0..self.n_layer)
+            .map(|l| {
+                if rec >> l & 1 == 1 {
+                    0
+                } else {
+                    n += 1;
+                    n - 1
+                }
+            })
+            .collect()
+    }
+    /// Recurrent state slot of each layer (DeltaNet layers in order; others 0, unused).
+    pub fn ssm_slots(&self) -> Vec<u32> {
+        let rec = self.ssm.as_ref().map_or(0, |s| s.recurrent);
+        let mut n = 0;
+        (0..self.n_layer)
+            .map(|l| {
+                if rec >> l & 1 == 1 {
+                    n += 1;
+                    n - 1
+                } else {
+                    0
+                }
+            })
+            .collect()
+    }
 }
 
 /// One tensor of the GGUF used by the model. `key` + `layer` is unique.
@@ -95,12 +166,31 @@ pub enum Op {
     SwiGlu { gate: ValueId, up: ValueId },
     /// In place: acc += x.
     Add { acc: ValueId, x: ValueId },
+    /// `op` runs only in the layers whose bit is set (hybrid models: DeltaNet and
+    /// attention layers in one body). Its per layer weights exist in those layers only.
+    Guarded { mask: u64, op: Box<Op> },
+    /// out = x[offset .. offset + n] of each row.
+    Slice { out: ValueId, x: ValueId, offset: u32, n: u32 },
+    /// x holds `heads` rows of [a (d) | b (d)]: a and b get their halves, `heads` x d each.
+    SplitHeads { a: ValueId, b: ValueId, x: ValueId, heads: u32, d: u32 },
+    /// In place: x *= sigmoid(gate).
+    SigmoidMul { x: ValueId, gate: ValueId },
+    /// Causal depthwise convolution of the first `channels` columns of x over the
+    /// layer's carried inputs (conv - 1 rows) and the token, then SiLU; updates the state.
+    SsmConv { out: ValueId, x: ValueId, w: WRef },
+    /// Gated delta rule over the layer's recurrent state, then the gated RMS norm:
+    /// qkv (after SsmConv), z, beta and alpha (per v head) in, inner width out.
+    DeltaNet { out: ValueId, qkv: ValueId, z: ValueId, beta: ValueId, alpha: ValueId, a: WRef, dt: WRef, norm: WRef },
 }
 
 impl Op {
     /// Values read by the op (in place targets included).
     pub fn reads(&self) -> Vec<ValueId> {
         match *self {
+            Op::Guarded { ref op, .. } => op.reads(),
+            Op::Slice { x, .. } | Op::SplitHeads { x, .. } | Op::SsmConv { x, .. } => vec![x],
+            Op::SigmoidMul { x, gate } => vec![x, gate],
+            Op::DeltaNet { qkv, z, beta, alpha, .. } => vec![qkv, z, beta, alpha],
             Op::Embed { .. } => vec![],
             Op::RmsNorm { x, .. } | Op::Linear { x, .. } => vec![x],
             Op::Rope { x, .. } | Op::HeadNorm { x, .. } => vec![x],
@@ -114,6 +204,10 @@ impl Op {
     /// Values written by the op.
     pub fn writes(&self) -> Vec<ValueId> {
         match *self {
+            Op::Guarded { ref op, .. } => op.writes(),
+            Op::Slice { out, .. } | Op::SsmConv { out, .. } | Op::DeltaNet { out, .. } => vec![out],
+            Op::SplitHeads { a, b, .. } => vec![a, b],
+            Op::SigmoidMul { x, .. } => vec![x],
             Op::Embed { out, .. } | Op::RmsNorm { out, .. } | Op::Linear { out, .. } | Op::Attention { out, .. } => vec![out],
             Op::Rope { x, .. } | Op::HeadNorm { x, .. } => vec![x],
             Op::KvStore { .. } => vec![],
@@ -124,6 +218,9 @@ impl Op {
 
     pub fn weights(&self) -> Vec<&WRef> {
         match self {
+            Op::Guarded { op, .. } => op.weights(),
+            Op::SsmConv { w, .. } => vec![w],
+            Op::DeltaNet { a, dt, norm, .. } => vec![a, dt, norm],
             Op::Embed { table, .. } => vec![table],
             Op::RmsNorm { w, .. } | Op::HeadNorm { w, .. } => vec![w],
             Op::Linear { w, bias, .. } => {
@@ -151,11 +248,13 @@ pub enum KvType {
     F32,
 }
 
-/// KV cache layout (`plan_kv_cache`): [layer][ctx][n_kv_head * head_dim] for k and for v.
+/// KV cache layout (`plan_kv_cache`): [kv layer][ctx][n_kv_head * head_dim] for k and
+/// for v; only attention layers have one (`HParams::kv_slots`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct KvPlan {
     pub ty: KvType,
     pub row: u32,
+    pub layers: u32,
     pub bytes: u64,
 }
 
@@ -223,7 +322,14 @@ impl Model {
             );
         }
         if let Some(kv) = &self.kv {
-            let _ = writeln!(s, "  kv {:?} row={} bytes={}", kv.ty, kv.row, kv.bytes);
+            let _ = writeln!(s, "  kv {:?} row={} layers={} bytes={}", kv.ty, kv.row, kv.layers, kv.bytes);
+        }
+        if let Some(ss) = &h.ssm {
+            let _ = writeln!(
+                s,
+                "  ssm conv={} state={} k_heads={} v_heads={} recurrent=0x{:x}",
+                ss.conv, ss.state, ss.k_heads, ss.v_heads, ss.recurrent
+            );
         }
         let mut seen = std::collections::BTreeSet::new();
         let _ = writeln!(s, "weights");
@@ -268,6 +374,15 @@ impl Model {
             Op::Attention { out, q } => format!("{} = attention {}", v(*out), v(*q)),
             Op::SwiGlu { gate, up } => format!("swiglu {} {}", v(*gate), v(*up)),
             Op::Add { acc, x } => format!("{} += {}", v(*acc), v(*x)),
+            Op::Guarded { mask, op } => format!("[layers 0x{mask:x}] {}", self.op_text(op)),
+            Op::Slice { out, x, offset, n } => format!("{} = slice {} [{offset}..{}]", v(*out), v(*x), offset + n),
+            Op::SplitHeads { a, b, x, heads, d } => format!("{}, {} = split_heads {} heads={heads} d={d}", v(*a), v(*b), v(*x)),
+            Op::SigmoidMul { x, gate } => format!("{} *= sigmoid {}", v(*x), v(*gate)),
+            Op::SsmConv { out, x, w: wt } => format!("{} = ssm_conv {} {}", v(*out), v(*x), w(wt)),
+            Op::DeltaNet { out, qkv, z, beta, alpha, a, dt, norm } => format!(
+                "{} = delta_net {} z={} beta={} alpha={} {} {} {}",
+                v(*out), v(*qkv), v(*z), v(*beta), v(*alpha), w(a), w(dt), w(norm)
+            ),
         }
     }
 }

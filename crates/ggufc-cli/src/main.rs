@@ -18,12 +18,17 @@ const USAGE: &str = "usage:
                 [--mmproj <decoder.gguf> [--voice-chunk <rows>]] [--mmproj <encoder.gguf> [--hear-max-s <s>]]
                 [--voice <tts.gguf> --mmproj <decoder.gguf> [--voice-ctx <n>]]
                 [--hear <asr.gguf> --hear-mmproj <encoder.gguf> [--hear-ctx <n>] [--hear-max-s <s>]]
+                [--mmproj <vision.gguf> [--image-size <w>x<h>] [--decide <heads.gguf>]]
       --mmproj adds the speech decoder of a TTS model (Soprano's mmproj GGUF):
       m_voice_* turns the model's hidden states into PCM; --voice-chunk <rows>
       (default 32, a multiple of 4) trades first-audio latency for speed
       or the audio encoder of a speech recognizer (Qwen3-ASR's mmproj GGUF): m_hear_encode
       turns 16 kHz PCM into embeddings for m_eval_embd; --hear-max-s <s> (default 30)
       bounds the input
+      or the vision tower of a vision language model (Qwen3.5's mmproj GGUF): m_see_encode
+      turns one RGB8 frame of --image-size (default 512x512) into rows for m_eval_image;
+      --decide adds Vision-Jev's decision heads (a GGUF from tools/vjev_heads.py):
+      m_decide_frame, then m_decide_noul per yes/no question about the frame
       --voice adds a TTS model next to the chat model (in <dir>/voice, names tts_*):
       the demo speaks with /say and /voice
       --hear adds a speech recognizer next to the chat model (in <dir>/hear, names
@@ -212,7 +217,7 @@ fn opts(args: &[String], with_value: &[&str], bools: &[&str]) -> Result<(Vec<Str
 /// Converts one model; returns the bytes it needs in RAM next to another model (weights,
 /// context, decoder state and the say.c statics), for a chat + voice image.
 fn convert(args: &[String]) -> Result<u64, String> {
-    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix", "--hear-max-s", "--hear", "--hear-mmproj", "--hear-ctx"], &[])?;
+    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix", "--hear-max-s", "--hear", "--hear-mmproj", "--hear-ctx", "--image-size", "--decide"], &[])?;
     let [gguf_path] = pos.as_slice() else { return Err(format!("convert takes one GGUF file\n{USAGE}")) };
     let tpath = o.get("--target").ok_or("convert needs --target")?;
     let ctx: u32 = o.get("--ctx").ok_or("convert needs --ctx")?.parse().map_err(|_| "--ctx must be a positive integer")?;
@@ -280,8 +285,25 @@ fn convert(args: &[String]) -> Result<u64, String> {
         Some(p) => Some(Gguf::open(p).map_err(|e| format!("{p}: {e}"))?),
         None => None,
     };
-    let hear_g = voice_g.as_ref().map(ggufc_arch::mmproj_kind).transpose()? == Some("hear");
-    if let (Some(hg), true) = (&voice_g, hear_g) {
+    let kind = voice_g.as_ref().map(ggufc_arch::mmproj_kind).transpose()?;
+    let hear_g = kind == Some("hear");
+    if o.contains_key("--image-size") && kind != Some("see") {
+        return Err("--image-size needs --mmproj with a vision tower".into());
+    }
+    if let (Some(sg), Some("see")) = (&voice_g, kind) {
+        let size = o.get("--image-size").map_or("512x512", String::as_str);
+        let (w, h) = size
+            .split_once('x')
+            .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
+            .ok_or_else(|| format!("--image-size {size}: expected <width>x<height>"))?;
+        let sm = ggufc_ir::see::check(ggufc_arch::build_see(sg, w, h)?, k.hp.dim)?;
+        let v = ggufc_ir::see::lower(sm, tgt.isa, k.cfg.cores)?;
+        if dump == Some("see") {
+            print!("{}", v.dump());
+            return Ok(0);
+        }
+        k = kernel::add_see(k, v)?;
+    } else if let (Some(hg), true) = (&voice_g, hear_g) {
         let hm = ggufc_ir::hear::check(ggufc_arch::build_hear(hg)?, k.hp.dim)?;
         let secs: u32 = match o.get("--hear-max-s").filter(|_| hear_sub.is_none()) {
             Some(c) => c.parse().map_err(|_| format!("--hear-max-s {c}: not a number"))?,
@@ -306,6 +328,18 @@ fn convert(args: &[String]) -> Result<u64, String> {
             return Ok(0);
         }
         k = kernel::add_voice(k, v)?;
+    }
+    let heads_g = match o.get("--decide") {
+        Some(p) => Some(Gguf::open(p).map_err(|e| format!("{p}: {e}"))?),
+        None => None,
+    };
+    if let Some(hg) = &heads_g {
+        let d = ggufc_ir::decide::lower(ggufc_arch::build_decide(hg)?, k.hp.dim)?;
+        if dump == Some("decide") {
+            print!("{}", d.dump());
+            return Ok(0);
+        }
+        k = kernel::add_decide(k, d)?;
     }
     k = kernel::plan_weights(k).map_err(|e| format!("plan_weights: {e}"))?;
     if dump == Some("plan_weights") {
@@ -364,7 +398,7 @@ fn convert(args: &[String]) -> Result<u64, String> {
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let wpath = out_dir.join("weights.bin");
     let mut w = std::io::BufWriter::new(std::fs::File::create(&wpath).map_err(|e| format!("{}: {e}", wpath.display()))?);
-    let (n, crc) = ggufc_pack::pack(&g, voice_g.as_ref(), &k, &mut w)?;
+    let (n, crc) = ggufc_pack::pack(&g, voice_g.as_ref(), heads_g.as_ref(), &k, &mut w)?;
     std::io::Write::flush(&mut w).map_err(|e| e.to_string())?;
 
     let source = std::path::Path::new(gguf_path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -399,6 +433,9 @@ fn convert(args: &[String]) -> Result<u64, String> {
     if let Some(h) = &k.hear {
         println!("  hear    sizeof(m_hear) {} ({} Hz, up to {} samples: {} rows for m_eval_embd)", mib(h.state_bytes()), h.hp.rate, h.max_samples, h.max_rows);
     }
+    if let Some(v) = &k.see {
+        println!("  see     sizeof(m_see) {} ({}x{} frame: {} patches, {}x{} image tokens for m_eval_image)", mib(v.state_bytes()), v.hp.width, v.hp.height, v.hp.n_patch(), v.hp.nx(), v.hp.ny());
+    }
     println!("  weights {} bytes ({}) in .rodata, crc32 {crc:08x}", n, mib(n));
     println!("  kernels {}", k.kernels_used().into_iter().collect::<Vec<_>>().join(" "));
     // the driver's statics next to the context: say.c's ids, logits and hidden state;
@@ -419,7 +456,9 @@ const HEAR_SUB_MAX_S: u32 = 15;
 /// Bytes of the speech decoder state (m_voice) or the audio encoder state (m_hear), 0
 /// without one.
 fn voice_bytes(k: &ggufc_ir::kernel::KernelIr) -> u64 {
-    k.voice.as_ref().map_or(0, ggufc_ir::voc::VocIr::state_bytes) + k.hear.as_ref().map_or(0, ggufc_ir::hear::HearIr::state_bytes)
+    k.voice.as_ref().map_or(0, ggufc_ir::voc::VocIr::state_bytes)
+        + k.hear.as_ref().map_or(0, ggufc_ir::hear::HearIr::state_bytes)
+        + k.see.as_ref().map_or(0, ggufc_ir::see::SeeIr::state_bytes)
 }
 
 fn build(args: &[String]) -> Result<(), String> {

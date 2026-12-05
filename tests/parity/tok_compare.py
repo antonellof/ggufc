@@ -33,7 +33,7 @@ HAND = [
     "I'm", "you're", "he'll", "they've", "she'd", "it's", "don't", "I'M", "YOU'RE", "He'Ll", "'s", "'", "''", "a'b", "rock'n'roll",
     "Ciao, come stai? Perché no!", "Größe über Straße", "Привет, мир!", "Γειά σου κόσμε", "こんにちは世界",
     "你好，世界！", "안녕하세요", "مرحبا بالعالم", "שלום עולם", "नमस्ते दुनिया", "สวัสดีครับ",
-    "café naïve résumé", "é", "😀😃😄", "👨‍👩‍👧‍👦", "🇮🇹", "a😀b", " nbsp ", " em space", "​zero",
+    "café naïve résumé", "é", "😀😃😄", "👨‍👩‍👧‍👦", "🇮🇹", "a😀b", "cafe\u0301 nai\u0308ve", "\u0301abc", " \u0300x", "x\u20dd!", "!\u0301?", "1\u0301", "\u0301\u0301 \u0301", " nbsp ", " em space", "​zero",
     "def f(x):\n    return x * 2\n", "if (a && b) { c++; }", "<html><body>Hi</body></html>", "SELECT * FROM t WHERE id = 1;",
     "$$\\int_0^1 x^2 dx$$", "~!@#$%^&*()_+-=[]{}|;:,./<>?", "...", "!!!???", "--", "-- --", "a--b",
     "<|im_start|>", "<|im_end|>", "<|endoftext|>", "text <|im_start|>user\nhi<|im_end|> more",

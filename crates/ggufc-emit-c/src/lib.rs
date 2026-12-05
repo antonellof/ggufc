@@ -7,7 +7,7 @@
 
 use std::fmt::Write;
 
-use ggufc_ir::kernel::{Arg, BARRIER, Call, Elem, Isa, KernelIr, Plane, Row};
+use ggufc_ir::kernel::{Arg, BARRIER, Call, Elem, Isa, KernelIr, Plane, Row, SplitKind};
 
 const KERNELS_GENERIC: &str = include_str!("../../../runtime/kernels/generic.c");
 const KERNELS_NEON: &str = include_str!("../../../runtime/kernels/neon.c");
@@ -23,6 +23,13 @@ const VOICE_H: &str = include_str!("../../../runtime/voice/voice.h");
 const VOCOS_C: &str = include_str!("../../../runtime/voice/vocos.c");
 const HEAR_H: &str = include_str!("../../../runtime/hear/hear.h");
 const HEAR_C: &str = include_str!("../../../runtime/hear/hear.c");
+const SEE_H: &str = include_str!("../../../runtime/see/see.h");
+const SEE_C: &str = include_str!("../../../runtime/see/see.c");
+const DECIDE_C: &str = include_str!("../../../runtime/decide/decide.c");
+const TICK_C: &str = include_str!("../../../runtime/decide/tick.c");
+const DRIVE_C: &str = include_str!("../../../runtime/decide/drive.c");
+
+type SeeWeightRef = ggufc_ir::see::SeeWeight;
 const SAY_C: &str = include_str!("../../../runtime/lib/say.c");
 const LISTEN_C: &str = include_str!("../../../runtime/lib/listen.c");
 
@@ -93,9 +100,9 @@ fn sub_make(subs: &[(&str, &str, &str)], b: &str, image: bool) -> (String, Strin
 }
 
 /// External symbols of a generated project (renamed by `EmitInfo::prefix`).
-const EXTERNAL: [&str; 19] = [
+const EXTERNAL: [&str; 28] = [
     "m_init", "m_eval", "m_eval_embd", "m_embed_dump", "m_hidden", "m_sample", "m_tokenize", "m_detokenize", "m_chat_prefix", "m_voice_init", "m_voice_push",
-    "m_voice_end", "m_hear_encode", "m_worker", "m_weights", "m_weights_end", "m_weights_base", "m_logits_hook", "m_hidden_hook",
+    "m_voice_end", "m_hear_encode", "m_see_encode", "m_eval_image", "m_decide_frame", "m_decide_noul", "m_tick_post", "m_tick_step", "m_tick_read", "m_worker", "m_weights", "m_weights_end", "m_weights_base", "m_logits_hook", "m_hidden_hook", "m_see_pix_hook", "m_decide_ids_hook",
 ];
 
 /// The image platform of a target profile: where the board's loader puts the image and
@@ -184,7 +191,7 @@ $(I)/rt.o: rt.c rt.h
 	@mkdir -p $(I)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -fno-stack-protector -fno-stack-check -c rt.c -o $@
 
-$(I)/platform.o: platform.c model.h{vh}
+$(I)/platform.o: platform.c $(SRC){vh}
 	@mkdir -p $(I)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -mstrict-align -fno-stack-protector $(IMAGE_DEFS) {uart}{vflags} -c platform.c -o $@
 
@@ -214,7 +221,7 @@ $(J)/model.o: $(SRC)
 	@mkdir -p $(J)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -DM_FREESTANDING -fno-math-errno -fno-stack-protector -fno-stack-check -c model.c -o $@
 
-$(J)/platform.o: platform.c model.h
+$(J)/platform.o: platform.c $(SRC)
 	@mkdir -p $(J)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -ffreestanding -mstrict-align -fno-stack-protector {uart} -c platform.c -o $@
 
@@ -307,10 +314,15 @@ fn arg(k: &KernelIr, a: &Arg) -> String {
         Arg::NPos => "p0 + b + 1".into(),
         Arg::RopeCos => "WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF".into(),
         Arg::RopeSin => "WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF".into(),
-        Arg::KCacheLayer => "&c->k_cache[l][0][0]".into(),
-        Arg::VCacheLayer => "&c->v_cache[l][0][0]".into(),
-        Arg::KCacheRow => "c->k_cache[l][p0 + b]".into(),
-        Arg::VCacheRow => "c->v_cache[l][p0 + b]".into(),
+        Arg::RopeCosAll => "WF(M_ROPE_COS)".into(),
+        Arg::RopeSinAll => "WF(M_ROPE_SIN)".into(),
+        Arg::RopePos => "c->rp[b]".into(),
+        Arg::KCacheLayer => "&c->k_cache[M_KV_SLOT(l)][0][0]".into(),
+        Arg::VCacheLayer => "&c->v_cache[M_KV_SLOT(l)][0][0]".into(),
+        Arg::KCacheRow => "c->k_cache[M_KV_SLOT(l)][p0 + b]".into(),
+        Arg::VCacheRow => "c->v_cache[M_KV_SLOT(l)][p0 + b]".into(),
+        Arg::SsmConvState => "&c->ssm_conv[m_ssm_slot[l]][0][0]".into(),
+        Arg::SsmState => "&c->ssm_state[m_ssm_slot[l]][0][0][0]".into(),
         Arg::Att => "c->a_f32".into(),
         Arg::Logits => "logits".into(),
         Arg::Hidden => "hidden".into(),
@@ -339,6 +351,7 @@ fn cut_table(k: &KernelIr) -> Vec<Vec<u32>> {
     let mut t: Vec<Vec<u32>> = vec![];
     for c in k.prologue.iter().chain(&k.layer).chain(&k.head) {
         if let Some(sp) = &c.split
+            && sp.kind != SplitKind::Tokens
             && !t.contains(&sp.cuts)
         {
             t.push(sp.cuts.clone());
@@ -365,6 +378,22 @@ fn calls_mc(k: &KernelIr, list: &[Call], cuts: &[Vec<u32>], indent: &str) -> Str
             s += &call(k, c, &format!("{indent}    "));
         } else if c.kernel == BARRIER {
             let _ = writeln!(s, "{indent}{BARRIER}(&c->sync);");
+        } else if c.split.as_ref().is_some_and(|sp| sp.kind == SplitKind::Tokens) {
+            let args: Vec<String> = c.args.iter().map(|a| arg(k, a)).collect();
+            let _ = writeln!(
+                s,
+                "{indent}{}{{ const int b0 = nb * core / M_CORES, b1 = nb * (core + 1) / M_CORES; for (int b = b0; b < b1; b++) {}({}); }}",
+                guard(c),
+                c.kernel,
+                args.join(", ")
+            );
+        } else if let Some(SplitKind::Range { lo, hi }) = c.split.as_ref().map(|sp| sp.kind) {
+            let sp = c.split.as_ref().expect("split");
+            let i = cuts.iter().position(|x| *x == sp.cuts).expect("cut table");
+            let args: Vec<String> = c.args.iter().enumerate().map(|(j, a)| if j == lo { "r0".into() } else if j == hi { "r1".into() } else { arg(k, a) }).collect();
+            let body = format!("{}({});", c.kernel, args.join(", "));
+            let body = if c.per_token { format!("for (int b = 0; b < nb; b++) {body}") } else { body };
+            let _ = writeln!(s, "{indent}{}{{ const int r0 = m_cuts[{i}][core], r1 = m_cuts[{i}][core + 1]; {body} }}", guard(c));
         } else {
             let sp = c.split.as_ref().expect("split");
             let i = cuts.iter().position(|x| *x == sp.cuts).expect("cut table");
@@ -430,6 +459,7 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
         ("M_N_KV_HEAD", hp.n_kv_head),
         ("M_HEAD_DIM", hp.head_dim),
         ("M_KV_ROW", k.kv.row),
+        ("M_KV_LAYERS", k.kv.layers),
         ("M_VOCAB", hp.vocab),
         ("M_CTX", hp.ctx),
         ("M_UBATCH", k.cfg.ubatch),
@@ -437,6 +467,18 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
         ("M_ROPE_HALF", hp.rope_dim / 2),
     ] {
         let _ = writeln!(h, "#define {name} {v}");
+    }
+    if hp.mrope.is_some() {
+        h += "#define M_MROPE 1 /* interleaved M-RoPE positions (m_eval_image) */\n";
+    }
+    if let Some(d) = &k.decide {
+        let _ = writeln!(h, "#define M_DECIDE 1 /* decision heads: m_decide_frame, m_decide_noul */\n#define D_W {}\n#define M_DEC_TEXT {}", d.width, d.text_max);
+    }
+    if let Some(ss) = &hp.ssm {
+        h += "/* gated DeltaNet layers (hybrid model): their carried convolution inputs and\n * recurrent states live in m_ctx */\n";
+        for (name, v) in [("M_SSM_LAYERS", ss.n_recurrent()), ("M_SSM_CONV", ss.conv), ("M_SSM_CH", ss.channels()), ("M_SSM_HV", ss.v_heads), ("M_SSM_S", ss.state)] {
+            let _ = writeln!(h, "#define {name} {v}");
+        }
     }
     let _ = writeln!(h, "#define M_ARENA_F32 {}", arena(Elem::F32));
     let _ = writeln!(h, "#define M_ARENA_I8 {}", arena(Elem::I8));
@@ -451,6 +493,9 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
     let _ = writeln!(h, "#define M_TOK_EOS {}\n#define M_TOK_EOT {}", tok.eos, tok.chat.eot);
     if let Some([text, start]) = tok.tts {
         let _ = writeln!(h, "#define M_TOK_TTS_TEXT {text}  /* text to speech prompt: EOS, TEXT, text, START */\n#define M_TOK_TTS_START {start}");
+    }
+    if let Some([a, b]) = tok.vision {
+        let _ = writeln!(h, "#define M_TOK_VISION_START {a} /* image input: START, the image rows, END */\n#define M_TOK_VISION_END {b}");
     }
     if let Some([a, b]) = tok.audio {
         let _ = writeln!(h, "#define M_TOK_AUDIO_START {a} /* audio input: START, the audio embeddings, END */\n#define M_TOK_AUDIO_END {b}");
@@ -468,7 +513,24 @@ pub fn emit(k: &KernelIr, info: &EmitInfo) -> Result<Vec<File>, String> {
         h += "    m_sync sync;  /* multicore: barrier and job state, must start zeroed */\n";
     }
     h += "    int32_t pos; /* tokens in the KV cache */\n    int32_t hrow; /* row of the last position in the last chunk (m_hidden) */\n";
-    h += "    float k_cache[M_N_LAYER][M_CTX][M_KV_ROW];\n    float v_cache[M_N_LAYER][M_CTX][M_KV_ROW];\n";
+    if hp.mrope.is_some() {
+        h += "    int32_t rpos; /* M-RoPE: position of the next text token */\n    int32_t rp[M_UBATCH][3]; /* (t, y, x) positions of the rows of the chunk */\n";
+    }
+    h += "    float k_cache[M_KV_LAYERS][M_CTX][M_KV_ROW];\n    float v_cache[M_KV_LAYERS][M_CTX][M_KV_ROW];\n";
+    if hp.ssm.is_some() {
+        h += "    float ssm_conv[M_SSM_LAYERS][M_SSM_CONV - 1][M_SSM_CH]; /* last inputs of each DeltaNet conv */\n";
+        h += "    float ssm_state[M_SSM_LAYERS][M_SSM_HV][M_SSM_S][M_SSM_S]; /* delta rule state per v head */\n";
+    }
+    if k.decide.is_some() {
+        if mc {
+            h += "    struct m_see *dsee;  /* decision heads: the vision tower job (multicore) */\n    const uint8_t *drgb;\n";
+        }
+        h += "    int32_t dpos, drpos, dvalid; /* decision heads: the state after the frame */\n";
+        h += "    float dconv[M_SSM_LAYERS][M_SSM_CONV - 1][M_SSM_CH];\n    float dstate[M_SSM_LAYERS][M_SSM_HV][M_SSM_S][M_SSM_S];\n";
+        h += "    int32_t dspos, dsrpos, dsys; /* the state after the system turn (same every frame) */\n";
+        h += "    float dsconv[M_SSM_LAYERS][M_SSM_CONV - 1][M_SSM_CH];\n    float dsstate[M_SSM_LAYERS][M_SSM_HV][M_SSM_S][M_SSM_S];\n";
+        h += "    int32_t dids[M_CTX]; /* prompt ids */\n    float dq[M_DIM];     /* head input */\n    float dh[D_W];       /* head hidden row */\n    char dtext[M_DEC_TEXT]; /* question text */\n";
+    }
     h += "    float a_f32[M_ARENA_F32];    /* activations, offsets planned at convert time */\n";
     h += "    int8_t a_i8[M_ARENA_I8];     /* activations quantized to Q8_0 */\n";
     h += "    uint16_t a_u16[M_ARENA_U16]; /* their fp16 scales */\n";
@@ -494,6 +556,12 @@ int32_t m_sample(const float *logits, const m_sample_cfg *cfg, uint32_t *rng);
 int m_chat_prefix(int role, int32_t *out, int max);
 int m_hidden(m_ctx *c, float *out); /* M_DIM floats: final normalized hidden state of the last position */
 int m_eval_embd(m_ctx *c, const float *embd, int n, float *logits); /* as m_eval, with n rows of M_DIM floats as input embeddings */
+#ifdef M_MROPE
+/* nx * ny rows of M_DIM floats (a merged image grid, row major) at the M-RoPE positions
+ * of an image: t = p, y = p + row, x = p + col (p the next text position); text then
+ * continues at p + max(nx, ny). Uses nx * ny KV entries. */
+int m_eval_image(m_ctx *c, const float *embd, int nx, int ny, float *logits);
+#endif
 #if M_CORES > 1
 /* Run by the platform on each of cores 1 .. M_CORES - 1 (a thread or a started CPU)
  * after the context is zeroed; never returns. m_eval runs on core 0 and shares every
@@ -535,6 +603,43 @@ void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, 
         }
         let _ = writeln!(h, "#define V_EPS {:e}f", vh.eps);
         h += VOICE_H;
+    }
+    if let Some(v) = &k.see {
+        let vh = &v.hp;
+        h += "\n/* Vision tower: one RGB8 frame of M_SEE_W x M_SEE_H pixels in, M_SEE_TOKENS rows of\n * M_DIM for m_eval_image (M_SEE_NX x M_SEE_NY) out (see m_see_encode) */\n#define M_SEE 1\n";
+        let mm = vh.merge * vh.merge;
+        for (name, val) in [
+            ("M_SEE_W", vh.width),
+            ("M_SEE_H", vh.height),
+            ("M_SEE_NX", vh.nx()),
+            ("M_SEE_NY", vh.ny()),
+            ("M_SEE_TOKENS", vh.n_tok()),
+            ("S_W", vh.width),
+            ("S_P", vh.patch),
+            ("S_MERGE", vh.merge),
+            ("S_NX", vh.nx()),
+            ("S_NP", vh.n_patch()),
+            ("S_NT", vh.n_tok()),
+            ("S_PL", vh.patch_len()),
+            ("S_D", vh.dim),
+            ("S_D4", vh.dim * mm),
+            ("S_FF", vh.ff),
+            ("S_NL", vh.n_layer),
+            ("S_NH", vh.n_head),
+            ("S_HD", vh.head_dim()),
+            ("S_OUT", vh.n_out),
+        ] {
+            let _ = writeln!(h, "#define {name} {val}");
+        }
+        let _ = writeln!(h, "#define S_EPS {:e}f\n#define S_CORES {}", vh.eps, v.cores);
+        if v.q8 {
+            let _ = writeln!(h, "#define S_Q8 1 /* Q8_0 linears */\n#define S_XQ {}", v.q8_wide());
+        }
+        h += SEE_H;
+        if k.decide.is_some() {
+            h += "\n/* One frame, then yes/no questions about it (Vision-Jev's noul head): calibrated\n * P(yes) in *p. state may be NULL. */\nint m_decide_frame(m_ctx *c, m_see *s, const uint8_t *rgb);\nint m_decide_noul(m_ctx *c, const char *state, const char *question, float *p);\n#ifdef M_DECIDE_IDS_HOOK\nvoid m_decide_ids_hook(const int32_t *ids, int n); /* defined by a test */\n#endif\n";
+            h += "\n/* Two-tick runtime: one decision in flight on the model's cores, posted and\n * read by a fixed rate reflex loop on another core. Zero initialize, set nq, q[], state[]\n * (entries may be NULL). */\n#define M_TICK_Q 8\ntypedef struct m_tick {\n    uint32_t posted, done;   /* frames posted (reflex side), decisions done (decider) */\n    const uint8_t *rgb;      /* the posted frame */\n    uint32_t frame_tick;     /* its tick, the caller's clock */\n    int nq;                  /* questions per frame, 1 .. M_TICK_Q */\n    const char *q[M_TICK_Q], *state[M_TICK_Q];\n    float p[2][M_TICK_Q];    /* answers, double buffered by done & 1 */\n    uint32_t p_tick[2];\n    int err[2];\n} m_tick;\nint m_tick_post(m_tick *t, const uint8_t *rgb, uint32_t tick); /* 1 posted, 0 busy */\nint m_tick_step(m_ctx *c, m_see *s, m_tick *t);            /* 1 decided, 0 nothing posted */\nuint32_t m_tick_read(const m_tick *t, float *p, uint32_t *tick, int *err); /* decisions done */\n";
+        }
     }
     if let Some(a) = &k.hear {
         let ah = &a.hp;
@@ -582,7 +687,7 @@ void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, 
     if k.cfg.isa == Isa::Neon {
         c += "#include \"kernels_neon.c\"\n";
     }
-    if mc {
+    if mc || k.decide.is_some() {
         c += "#include \"kernels_sync.c\"\n";
     }
     c += "\n/* weights.bin: linked in (weights.S), or M_WEIGHTS_EXTERNAL: placed by the platform\n * (a loaded initrd), which sets m_weights_base after checking size and CRC-32 */\n";
@@ -609,11 +714,20 @@ void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, 
                                 Some(q) => q.offset.map(|o| format!("{o}UL")).ok_or_else(|| format!("emit: {} not planned", w.key)),
                                 None => Ok("0UL".into()), // another type in this layer: its calls are guarded off here
                             })
+                            .or_else(|e| if hp.ssm.is_some() && !k.weights.iter().any(|x| x.key == w.key && x.layer == Some(l)) { Ok("0UL".into()) } else { Err(e) }) // a hybrid layer of the other kind: guarded off
                     })
                     .collect::<Result<_, _>>()?;
                 let _ = writeln!(c, "static const unsigned long {name}[M_N_LAYER] = {{{}}};", offs.join(", "));
             }
         }
+    }
+    if hp.ssm.is_some() {
+        let join = |v: Vec<u32>| v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        c += "\n/* hybrid model: KV slot of each attention layer, state slot of each DeltaNet layer */\n";
+        let _ = writeln!(c, "static const int m_kv_slot[M_N_LAYER] = {{{}}};\n#define M_KV_SLOT(l) m_kv_slot[l]", join(hp.kv_slots()));
+        let _ = writeln!(c, "static const int m_ssm_slot[M_N_LAYER] = {{{}}};", join(hp.ssm_slots()));
+    } else {
+        c += "#define M_KV_SLOT(l) (l)\n";
     }
     let (rc, rs) = k.rope_offsets.ok_or("emit: run plan_weights first")?;
     c += "\n/* RoPE angles folded at convert time, f32 [M_CTX][M_ROPE_HALF] in weights.bin */\n";
@@ -639,7 +753,7 @@ void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, 
     c += "\n/* Evaluate nb <= M_UBATCH tokens at positions c->pos .. c->pos + nb - 1. */\n";
     if mc {
         let cuts = cut_table(k);
-        c += "\n/* Rows of each split matmul per core: core i computes m_cuts[t][i] .. m_cuts[t][i + 1]\n * (multiples of 4: bit identical to one core) */\n";
+        c += "\n/* Ranges of each split call per core: core i computes m_cuts[t][i] .. m_cuts[t][i + 1]\n * (matmul rows in multiples of 4, heads or channels: bit identical to one core) */\n";
         let _ = writeln!(c, "static const int m_cuts[{}][M_CORES + 1] = {{", cuts.len().max(1));
         for v in &cuts {
             let _ = writeln!(c, "    {{{}}},", v.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
@@ -757,6 +871,57 @@ void m_embed_dump(const int32_t *tok, int nb, float *out); /* token embeddings, 
         c += HEAR_C;
     }
 
+    if let Some(v) = &k.see {
+        c += "\n/* ---- vision tower ---- */\n/* byte offsets of its weights and tables in weights.bin */\n";
+        let _ = writeln!(c, "#define S_MATMUL {}\n#define S_DOT {}", v.matmul, v.dot);
+        // one query (all heads) against every patch: keys and values strided in qkv
+        let hd = if v.attn == "k_attn64_neon" { String::new() } else { "S_HD, ".into() };
+        let _ = writeln!(c, "#define S_ATTN(o, q, k, v, att) {}(o, q, k, v, att, S_NP, S_NH, S_NH, {hd}3 * S_D, {:?}f, 0, 0, S_NH)", v.attn, 1.0f32 / (v.hp.head_dim() as f32).sqrt());
+        if v.q8 {
+            let _ = writeln!(c, "#define S_MATMUL_Q8 {}\n#define S_QUANT {}", v.matmul_q8, v.quantize);
+        }
+        // every plane: S_W_<KEY> (F or Q plane), S_W_<KEY>_D (the Q8_0 scales)
+        let mut done = std::collections::BTreeSet::new();
+        for w in &v.weights {
+            for (pi, _) in w.planes.iter().enumerate() {
+                let name = format!("S_W_{}{}", w.key.to_uppercase(), if pi == 1 { "_D" } else { "" });
+                let off = |x: &SeeWeightRef| x.planes.get(pi).and_then(|p| p.offset);
+                match w.layer {
+                    None => {
+                        let _ = writeln!(c, "#define {name} {}UL", off(w).ok_or("emit: vision tower weights not planned")?);
+                    }
+                    Some(_) if done.insert(name.clone()) => {
+                        let offs: Vec<String> = (0..v.hp.n_layer)
+                            .map(|l| {
+                                v.weights
+                                    .iter()
+                                    .find(|x| x.key == w.key && x.layer == Some(l))
+                                    .and_then(off)
+                                    .map(|o| format!("{o}UL"))
+                                    .ok_or_else(|| format!("emit: vision tower {} missing in layer {l}", w.key))
+                            })
+                            .collect::<Result<_, _>>()?;
+                        let _ = writeln!(c, "static const unsigned long {name}[S_NL] = {{{}}};", offs.join(", "));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let [pw, po, co, si] = v.table_offsets.ok_or("emit: vision tower tables not planned")?;
+        let _ = writeln!(c, "#define S_PATCH {pw}UL\n#define S_POS {po}UL\n#define S_COS {co}UL\n#define S_SIN {si}UL");
+        let _ = writeln!(c, "typedef char m_see_ram_is_exact[sizeof(m_see) == {}UL ? 1 : -1];\n", v.state_bytes());
+        c += SEE_C;
+    }
+    if let Some(d) = &k.decide {
+        c += "\n/* ---- decision heads ---- */\n";
+        for w in &d.weights {
+            let _ = writeln!(c, "#define D_W_{} {}UL", w.key.to_uppercase(), w.plane.offset.ok_or("emit: decision heads not planned")?);
+        }
+        let _ = writeln!(c, "#define D_EPS {:e}f\n#define D_TEMP {:?}\nstatic const char d_system[] = {};", d.eps, d.temperature, c_string(&d.system_prompt));
+        c += DECIDE_C;
+        c += TICK_C;
+    }
+
     let own_say = k.voice.is_some() && tok.tts.is_some();
     // the projects' own drivers (say.c: TTS; listen.c: speech recognizer); say.o is
     // linked into the demo, listen.o only into a program that holds the recognizer
@@ -778,7 +943,7 @@ CC = {cc}
 endif
 CFLAGS ?= {cflags}
 STRICT = -std=c99 -Wall -Wextra -Wpedantic -Werror -Wvla
-SRC = model.c model.h kernels_generic.c{neon}{sync} rt.h tokenizer.c unicode_flags.h
+SRC = model.c model.h kernels_generic.c{neon}{sync}{drive} rt.h tokenizer.c unicode_flags.h
 FREESTANDING ?= 0
 
 # {wnote}
@@ -813,7 +978,7 @@ $(B)/model.o: $(SRC)
 	@mkdir -p $(B)
 	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -c model.c -o $@
 
-$(B)/main.o: main.c model.h{sayh}
+$(B)/main.o: main.c $(SRC){sayh}
 	@mkdir -p $(B)
 	$(CC) $(STRICT) $(CFLAGS) $(WEXT){sayflags} -c main.c -o $@
 
@@ -848,13 +1013,15 @@ clean:
         cc = info.cc,
         cflags = info.cflags.join(" "),
         neon = if k.cfg.isa == Isa::Neon { " kernels_neon.c" } else { "" },
-        sync = if mc { " kernels_sync.c" } else { "" },
-        libs = if mc { "-lm -lpthread" } else { "-lm" },
+        sync = if mc || k.decide.is_some() { " kernels_sync.c" } else { "" },
+        drive = if k.decide.is_some() { " drive.c" } else { "" },
+        libs = if mc || k.decide.is_some() { "-lm -lpthread" } else { "-lm" },
         sayh = if own_say { " say.h".to_owned() } else { sub_h },
         sayflags = sub_f,
         sayobj = if own_say { " $(B)/say.o".to_owned() } else { sub_o },
         sayrules = own.iter().map(|d| format!("\n$(B)/{d}.o: {d}.c {d}.h $(SRC)\n\t@mkdir -p $(B)\n\t$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -c {d}.c -o $@\n")).collect::<String>() + &sub_r,
-        image = info.image.as_ref().map(|i| image_make(i, k.cfg.cores, &own, &sub)).unwrap_or_default(),
+        // a decision build's reflex loop runs on one more CPU than the model's (stack)
+        image = info.image.as_ref().map(|i| image_make(i, k.cfg.cores + u32::from(k.decide.is_some()), &own, &sub)).unwrap_or_default(),
         wnote = if k.weights_external {
             "weights.bin is over the link limit: the programs map it at run time (next to build/, or $GGUFC_WEIGHTS)"
         } else {
@@ -881,8 +1048,11 @@ clean:
     if k.cfg.isa == Isa::Neon {
         files.push(File { name: "kernels_neon.c", text: KERNELS_NEON.to_owned() });
     }
-    if mc {
+    if mc || k.decide.is_some() {
         files.push(File { name: "kernels_sync.c", text: KERNELS_SYNC.to_owned() });
+    }
+    if k.decide.is_some() {
+        files.push(File { name: "drive.c", text: DRIVE_C.to_owned() });
     }
     if let (true, Some(v)) = (own_say, &k.voice) {
         let max = v.max_push.max(v.max_end);
@@ -942,7 +1112,7 @@ mod tests {
         assert!(v.contains("-DM_SAY_SUB -Ivoice") && v.contains("voice/$(I)/say.o") && !m.contains("M_SAY_SUB"), "{v}");
         // voice agent: the TTS and the recognizer both linked in, each built by its own Makefile
         let a = image_make(&i, 4, &[], &[("voice", "say", "M_SAY_SUB"), ("hear", "listen", "M_LISTEN_SUB")]);
-        for want in ["-DM_SAY_SUB -Ivoice -DM_LISTEN_SUB -Ihear", "voice/$(I)/say.o", "hear/$(I)/listen.o hear/$(I)/weights.o", "$(MAKE) -C hear $(I)/model.o $(I)/listen.o $(I)/weights.o", "platform.c model.h voice/say.h hear/listen.h"] {
+        for want in ["-DM_SAY_SUB -Ivoice -DM_LISTEN_SUB -Ihear", "voice/$(I)/say.o", "hear/$(I)/listen.o hear/$(I)/weights.o", "$(MAKE) -C hear $(I)/model.o $(I)/listen.o $(I)/weights.o", "platform.c $(SRC) voice/say.h hear/listen.h"] {
             assert!(a.contains(want), "missing {want}: {a}");
         }
         // a recognizer project builds its listen.o for the program that links it

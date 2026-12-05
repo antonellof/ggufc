@@ -3,6 +3,23 @@
 
 void m_init(m_ctx *c) {
     c->pos = 0; /* entries at or after pos are never read, so no memset */
+#ifdef M_DECIDE
+    c->dsys = 0; /* the decision prompt's cached system turn is gone with the cache */
+    c->dvalid = 0;
+#endif
+#ifdef M_MROPE
+    c->rpos = 0;
+#endif
+#ifdef M_SSM_LAYERS
+    /* DeltaNet layers carry state from token to token: it starts at zero */
+    {
+        float *s = &c->ssm_conv[0][0][0];
+        long i;
+        for (i = 0; i < (long)(sizeof c->ssm_conv / sizeof(float)); i++) s[i] = 0.0f;
+        s = &c->ssm_state[0][0][0][0];
+        for (i = 0; i < (long)(sizeof c->ssm_state / sizeof(float)); i++) s[i] = 0.0f;
+    }
+#endif
 }
 
 #if M_CORES > 1
@@ -12,10 +29,18 @@ void m_init(m_ctx *c) {
  * can publish the next one. */
 #define M_JOB_CHUNK 1u
 #define M_JOB_HEAD 2u
+#define M_JOB_SEE 3u /* decision heads: the vision tower on every core */
+#ifdef M_DECIDE
+static void d_see_job(m_ctx *c, int core);
+#endif
 
 static void run_job(m_ctx *c, int core) {
     if (c->sync.kind == M_JOB_CHUNK) {
         eval_chunk(c, c->sync.tok, c->sync.embd, c->sync.nb, c->sync.p0, core);
+#ifdef M_DECIDE
+    } else if (c->sync.kind == M_JOB_SEE) {
+        d_see_job(c, core);
+#endif
     } else {
         head_row(c, c->sync.row, c->sync.logits, core);
     }
@@ -52,10 +77,21 @@ static void head(m_ctx *c, int r, float *logits) {
 #define head(c, r, logits) head_row(c, r, logits)
 #endif
 
-/* m_eval and m_eval_embd: tok ids, or embd rows when embd is set */
-static int eval_any(m_ctx *c, const int32_t *tok, const float *embd, int n, float *logits) {
+/* m_eval and m_eval_embd: tok ids, or embd rows when embd is set; nx > 0: the rows
+ * are an image grid nx wide (M-RoPE positions, m_eval_image) */
+static int eval_any(m_ctx *c, const int32_t *tok, const float *embd, int n, int nx, float *logits) {
     for (int done = 0; done < n;) {
         const int nb = n - done < M_UBATCH ? n - done : M_UBATCH;
+#ifdef M_MROPE
+        for (int b = 0; b < nb; b++) {
+            const int i = done + b;
+            c->rp[b][0] = nx ? c->rpos : c->rpos + i;
+            c->rp[b][1] = nx ? c->rpos + i / nx : c->rpos + i;
+            c->rp[b][2] = nx ? c->rpos + i % nx : c->rpos + i;
+        }
+#else
+        (void)nx;
+#endif
         chunk(c, embd ? 0 : tok + done, embd ? embd + (long)done * M_DIM : 0, nb);
 #ifdef LOGITS_DUMP
         for (int b = 0; b < nb; b++) {
@@ -78,14 +114,32 @@ int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits) {
     for (int i = 0; i < n; i++) {
         if (tok[i] < 0 || tok[i] >= M_VOCAB) return M_ERR_ARG;
     }
-    return eval_any(c, tok, 0, n, logits);
+    eval_any(c, tok, 0, n, 0, logits);
+#ifdef M_MROPE
+    c->rpos += n;
+#endif
+    return 0;
 }
 
 int m_eval_embd(m_ctx *c, const float *embd, int n, float *logits) {
     if (n <= 0 || !embd) return M_ERR_ARG;
     if (c->pos + n > M_CTX) return M_ERR_CTX_FULL;
-    return eval_any(c, 0, embd, n, logits);
+    eval_any(c, 0, embd, n, 0, logits);
+#ifdef M_MROPE
+    c->rpos += n;
+#endif
+    return 0;
 }
+
+#ifdef M_MROPE
+int m_eval_image(m_ctx *c, const float *embd, int nx, int ny, float *logits) {
+    if (!embd || nx <= 0 || ny <= 0 || nx > M_CTX || ny > M_CTX) return M_ERR_ARG;
+    if (c->pos + nx * ny > M_CTX) return M_ERR_CTX_FULL;
+    eval_any(c, 0, embd, nx * ny, nx, logits);
+    c->rpos += nx > ny ? nx : ny;
+    return 0;
+}
+#endif
 
 int m_hidden(m_ctx *c, float *out) {
     if (!out || c->pos == 0) return M_ERR_ARG;

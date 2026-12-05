@@ -31,6 +31,12 @@ llama_asr: llama_asr.c $(LIBS) $(B)/tools/mtmd/libmtmd.a
 	c++ -o $@ llama_asr.o $(B)/tools/mtmd/libmtmd.a $(B)/vendor/hash/libvendor-hash.a $(LIBS) $(FRAMEWORKS) -lpthread
 	rm -f llama_asr.o
 
+# Reference decision backbone (libmtmd image + prompt -> last hidden state) for Vision-Jev
+llama_vjev: llama_vjev.c $(LIBS) $(B)/tools/mtmd/libmtmd.a
+	cc -O2 -Wall -I$(LLAMA_DIR)/include -I$(LLAMA_DIR)/ggml/include -I$(LLAMA_DIR)/tools/mtmd -Wno-deprecated-declarations -c llama_vjev.c -o llama_vjev.o
+	c++ -o $@ llama_vjev.o $(B)/tools/mtmd/libmtmd.a $(B)/vendor/hash/libvendor-hash.a $(LIBS) $(FRAMEWORKS) -lpthread
+	rm -f llama_vjev.o
+
 # Reference tokenizer for tok_compare.py
 llama_tokenize: llama_tokenize.c $(LIBS)
 	cc -O2 -Wall -I$(LLAMA_DIR)/include -I$(LLAMA_DIR)/ggml/include -c llama_tokenize.c -o llama_tokenize.o
@@ -38,4 +44,4 @@ llama_tokenize: llama_tokenize.c $(LIBS)
 	rm -f llama_tokenize.o
 
 clean:
-	rm -f llama_logits llama_logits_norepack llama_tokenize llama_vocos llama_asr llama_logits.o
+	rm -f llama_logits llama_logits_norepack llama_tokenize llama_vocos llama_asr llama_vjev llama_logits.o

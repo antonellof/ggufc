@@ -14,11 +14,11 @@ PY=${PY:-../../.venv/bin/python}
 MODELS=${MODELS:-$HOME/Dev/ggufc-ref/models}
 QUANTS=${QUANTS:-q8_0}
 make -s llama_logits llama_logits_norepack
-for m in "smollm2 smollm2-135m-instruct prompts32.txt" "qwen2.5 qwen2.5-0.5b-instruct prompts32-qwen2.txt" "llama3.2 llama-3.2-1b-instruct prompts32-llama3.txt" "qwen3asr qwen3-asr-0.6b prompts32-qwen2.txt"; do
+for m in "smollm2 smollm2-135m-instruct prompts32.txt" "qwen2.5 qwen2.5-0.5b-instruct prompts32-qwen2.txt" "llama3.2 llama-3.2-1b-instruct prompts32-llama3.txt" "qwen3asr qwen3-asr-0.6b prompts32-qwen2.txt" "vjev vjev-0.8b prompts32-qwen35.txt"; do
     set -- $m
     case " ${ONLY:-$1} " in *" $1 "*) ;; *) continue ;; esac
     out=out/p32/$1
-    [ -n "${SKIP_F32:-}" ] || $PY ref_logits.py --model "$MODELS/$2-f32.gguf" --tag f32 --prompts "$3" --out "$out"
+    [ -n "${SKIP_F32:-}" ] || $PY ref_logits.py --model "$MODELS/$2-f32.gguf" --tag f32 --prompts "$3" --out "$out" ${HIDDEN:+--hidden}
     for q in $QUANTS; do
         $PY ref_logits.py --model "$MODELS/$2-$q.gguf" --tag $q --prompts "$3" --out "$out"
         LLAMA_FLASH_ATTN=1 $PY ref_logits.py --model "$MODELS/$2-$q.gguf" --tag ${q}_alt --prompts "$3" --out "$out" \

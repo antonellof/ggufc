@@ -1,0 +1,78 @@
+{
+ "frames": [
+  {
+   "frame": "car",
+   "pixels_equal": true,
+   "snr_ggufc": 98.59071794883926,
+   "snr_llama": 49.62854042209456,
+   "max_abs_ggufc": 0.00025141757337454607,
+   "max_abs_llama": 0.06520316645639768,
+   "ms": 4086.2
+  },
+  {
+   "frame": "car_curve",
+   "pixels_equal": true,
+   "snr_ggufc": 97.13116658664502,
+   "snr_llama": 50.52668226504201,
+   "max_abs_ggufc": 0.00038188156932328354,
+   "max_abs_llama": 0.054362948639876896,
+   "ms": 3974.5
+  },
+  {
+   "frame": "clear",
+   "pixels_equal": true,
+   "snr_ggufc": 100.72010518727025,
+   "snr_llama": 45.883661858790354,
+   "max_abs_ggufc": 0.00012763289386574783,
+   "max_abs_llama": 0.16136964857357583,
+   "ms": 3968.0
+  },
+  {
+   "frame": "curve_l",
+   "pixels_equal": true,
+   "snr_ggufc": 99.60360331361397,
+   "snr_llama": 47.83817285021098,
+   "max_abs_ggufc": 0.000157420754018478,
+   "max_abs_llama": 0.08027785527747566,
+   "ms": 3948.0
+  },
+  {
+   "frame": "curve_r",
+   "pixels_equal": true,
+   "snr_ggufc": 96.35625840834102,
+   "snr_llama": 47.72170438845599,
+   "max_abs_ggufc": 0.0004117950220885458,
+   "max_abs_llama": 0.08912257738884843,
+   "ms": 3979.8
+  },
+  {
+   "frame": "green",
+   "pixels_equal": true,
+   "snr_ggufc": 99.02823017448364,
+   "snr_llama": 50.55314914693746,
+   "max_abs_ggufc": 0.0001762702211096645,
+   "max_abs_llama": 0.053103049014444625,
+   "ms": 3972.6
+  },
+  {
+   "frame": "person",
+   "pixels_equal": true,
+   "snr_ggufc": 100.08489878278408,
+   "snr_llama": 51.16043425141833,
+   "max_abs_ggufc": 0.00015774272544133439,
+   "max_abs_llama": 0.05216596788883621,
+   "ms": 3953.8
+  },
+  {
+   "frame": "red",
+   "pixels_equal": true,
+   "snr_ggufc": 92.84092005904694,
+   "snr_llama": 50.01944458770858,
+   "max_abs_ggufc": 0.000800645952865775,
+   "max_abs_llama": 0.05407122433726519,
+   "ms": 3939.6
+  }
+ ],
+ "wilcoxon_p": 1.0,
+ "pass": true
+}
