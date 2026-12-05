@@ -125,7 +125,11 @@ footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--m
 <section id="demos">
   <div class="wrap">
     <h2>Demos</h2>
-    <p class="sub">Every demo runs a kernel image in QEMU on a development Mac, with no Linux, no libc and no audio stack in the VM. The sound in the videos is what QEMU recorded from the image's virtio-sound device. These are demos, not speed measurements.</p>
+    <p class="sub">Every demo runs on a development Mac, most of them as a kernel image in QEMU with no Linux, no libc and no audio stack in the VM. The sound in the videos is what QEMU recorded from the image's virtio-sound device.</p>
+    <figure style="margin-bottom:24px">
+      <iframe class="video" src="https://www.youtube-nocookie.com/embed/2g4YEBnGS2Y" title="GGUFC real-time driving decisions demo" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
+      <figcaption><b>Seeing and deciding in real time</b>: Vision-Jev 0.8B, a vision-language model, compiled to C and driving a simulated car. It answers six yes/no questions per camera frame about twice a second, while a reflex loop on its own core replies to every 20 Hz sensor tick. It runs as a kernel image in QEMU, with no OS in the VM (decisions p50 408 ms, max 480 ms). It also makes mistakes you can see: a parked car read as a person.</figcaption>
+    </figure>
     <div class="videos">
       <figure>
         <iframe class="video" src="https://www.youtube-nocookie.com/embed/cxrSwWr6oBE" title="GGUFC voice agent demo" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
@@ -192,6 +196,7 @@ footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--m
       <button role="tab" aria-selected="false" aria-controls="t-rk" id="b-rk">RK3588 boards</button>
       <button role="tab" aria-selected="false" aria-controls="t-own" id="b-own">Compile your own GGUF</button>
       <button role="tab" aria-selected="false" aria-controls="t-voice" id="b-voice">Chat and voice</button>
+      <button role="tab" aria-selected="false" aria-controls="t-vision" id="b-vision">Vision and decisions</button>
     </div>
 
     <div class="panel" role="tabpanel" id="t-host" aria-labelledby="b-host">
@@ -250,7 +255,7 @@ dd if=pi4.img of=/dev/rdiskN bs=4m    # or Raspberry Pi Imager, "Use custom"</co
     </div>
 
     <div class="panel" role="tabpanel" id="t-own" aria-labelledby="b-own" hidden>
-      <p>Compiling your own GGUF needs a stable Rust toolchain and a C compiler. Supported architectures are <code>llama</code> and <code>qwen2</code> in F32, Q8_0 and Q4_K_M; Qwen3-ASR and Soprano cover speech. An unknown architecture, tensor or quantization is a hard error: the compiler never guesses.</p>
+      <p>Compiling your own GGUF needs a stable Rust toolchain and a C compiler. Supported architectures are <code>llama</code> and <code>qwen2</code> in F32, Q8_0 and Q4_K_M; Qwen3-ASR and Soprano cover speech, and <code>qwen35</code> with its vision tower covers Vision-Jev. An unknown architecture, tensor or quantization is a hard error: the compiler never guesses.</p>
 <pre><code>cargo build --release
 export PATH=$PWD/target/release:$PATH
 ggufc inspect model.gguf                                   # metadata, tensors, tokenizer
@@ -280,6 +285,20 @@ out/agent/build/model -a question.wav               # speech to text
 out/agent/build/model                               # chat: /listen, /hear file, /say text, /voice</code></pre>
       <p>Compiled for the <code>qemu-virt-3g</code> profile, the same three models boot as one kernel image. It records and speaks through a virtio-sound device (<code>/listen</code>, <code>voice=1</code>), using 2.16 GB of RAM, all of it static.</p>
     </div>
+
+    <div class="panel" role="tabpanel" id="t-vision" aria-labelledby="b-vision" hidden>
+      <p><a href="https://github.com/LMDHQ-0420/Vision-Jev">Vision-Jev 0.8B</a> (Qwen3.5-0.8B with a vision tower and calibrated decision heads) compiles into one program: the backbone (<code>qwen35</code>: gated DeltaNet and attention layers), the vision tower at a fixed frame size, and the yes/no head. Weights: <a href="https://huggingface.co/LMDHQ-0420/vision-jev">LMDHQ-0420/vision-jev</a> on top of <code>Qwen/Qwen3.5-0.8B</code>.</p>
+<pre><code>python tests/parity/vjev_merge.py Qwen3.5-0.8B vision-jev-0.8b vjev-merged
+python convert_hf_to_gguf.py vjev-merged --outtype f32 --outfile vjev-0.8b-f32.gguf
+llama-quantize vjev-0.8b-f32.gguf vjev-0.8b-q8_0.gguf Q8_0
+python convert_hf_to_gguf.py vjev-merged --mmproj --outtype q8_0 --outfile mmproj-vjev-0.8b-q8_0.gguf
+python tools/vjev_heads.py vision-jev-0.8b vjev-heads-0.8b.gguf
+ggufc convert vjev-0.8b-q8_0.gguf --mmproj mmproj-vjev-0.8b-q8_0.gguf --decide vjev-heads-0.8b.gguf \
+  --image-size 256x256 --target targets/qemu-virt-3g.toml --cores 6 --ctx 512 -o out/drive
+tests/drive/drive.sh out/drive        # recorded drive (image vs hosted, bit for bit), then real time drives</code></pre>
+      <p>The library: <code>m_decide_frame</code> runs the vision tower and the image once, then <code>m_decide_noul</code> answers each question from the saved state. For control there are two loops: a decider on the model's cores (<code>m_tick_step</code>) and a fixed-rate reflex loop on another core that posts frames and reads answers (<code>m_tick_post</code>, <code>m_tick_read</code>) and never waits for the model. The driving simulator in <code>tests/drive</code> talks to the hosted program (<code>model -J</code>) and to the kernel image (boot argument <code>drive=</code>) over the same line protocol.</p>
+      <p>One decision (frame and 6 questions, 6 cores, hosted): 0.35 s at 256×256, 0.57 s at 384×384, 0.98 s at 512×512. Full numbers and limits: <a href="https://github.com/antonellof/ggufc#vision-and-real-time-decisions">README</a>.</p>
+    </div>
   </div>
 </section>
 
@@ -292,6 +311,7 @@ out/agent/build/model                               # chat: /listen, /hear file,
       <div class="card"><div class="stat">119 MB <small>vs 293</small></div><p>Peak RAM, same run.</p></div>
       <div class="card"><div class="stat">42 KB <small>vs 6,582</small></div><p>Program code, not counting the weights.</p></div>
       <div class="card"><div class="stat">87 ms <small>vs 238</small></div><p>QEMU launch to first answer byte: the kernel image against Linux 6.12 (minimal config) + llama.cpp in the same VM.</p></div>
+      <div class="card"><div class="stat">348 ms <small>p50</small></div><p>Vision-Jev 0.8B: one decision (a 256×256 frame and 6 yes/no questions), 6 cores, hosted; 408 ms in the QEMU kernel image. The reflex loop replies within 24 µs hosted.</p></div>
     </div>
     <figure style="margin-top:28px">
       <img class="figure" src="assets/bench-smollm2-q4_k_m-t4.svg" alt="Benchmark: GGUFC against llama.cpp, SmolLM2-135M Q4_K_M, 4 threads" loading="lazy">
@@ -300,7 +320,7 @@ out/agent/build/model                               # chat: /listen, /hear file,
       <img class="figure" src="assets/boot-path.svg" alt="Power on to first answer: Linux plus llama.cpp, against the GGUFC image booted directly by U-Boot" loading="lazy">
     </figure>
     <h3>Correctness</h3>
-    <p>F32 builds match llama.cpp to 1e-3 on every position of 32 prompts: SmolLM2 at 6.9e-5, Qwen2.5 at 2.5e-4 and Llama 3.2 1B at 1.1e-4 (NEON). llama.cpp doesn't agree with itself across its own valid kernel configurations, so quantized builds are held to a different standard: they must not disagree with llama.cpp's default more than its other configuration does (McNemar and Mann-Whitney tests, KL &lt; 0.01). All twelve Q8_0 and Q4_K_M builds pass. Kernel images give the same tokens and logits as the hosted build, bit for bit.</p>
+    <p>F32 builds match llama.cpp to 1e-3 on every position of 32 prompts: SmolLM2 at 6.9e-5, Qwen2.5 at 2.5e-4 and Llama 3.2 1B at 1.1e-4 (NEON). llama.cpp doesn't agree with itself across its own valid kernel configurations, so quantized builds are held to a different standard: they must not disagree with llama.cpp's default more than its other configuration does (McNemar and Mann-Whitney tests, KL &lt; 0.01). All twelve Q8_0 and Q4_K_M builds pass. Kernel images give the same tokens and logits as the hosted build, bit for bit, and the same driving decisions over a whole recorded drive.</p>
   </div>
 </section>
 
@@ -334,6 +354,7 @@ m_detokenize(next, text, sizeof text);</code></pre>
           <tr><td>Hosted library and chat (macOS, Linux; arm64, x86)</td><td><span class="ok">Works</span></td></tr>
           <tr><td>Kernel image in QEMU, booted directly or by stock U-Boot</td><td><span class="ok">Works</span>, bit identical to hosted at 1 and 4 cores</td></tr>
           <tr><td>Speech in and out on the kernel image (virtio-sound)</td><td><span class="ok">Works in QEMU</span></td></tr>
+          <tr><td>Vision and real-time decisions (Vision-Jev 0.8B, two-loop runtime)</td><td><span class="ok">Works in simulation</span>, hosted and as a kernel image in QEMU; board and camera next</td></tr>
           <tr><td>Raspberry Pi 4</td><td><span class="pending">Works in QEMU raspi4b</span>; not yet on a real Pi</td></tr>
           <tr><td>RK3588 / RK3588S boards</td><td><span class="pending">Boot path works in QEMU</span>; hardware run next</td></tr>
           <tr><td>Microcontroller instant-on (Cortex-M33 + RK3588)</td><td>Planned</td></tr>
@@ -341,7 +362,7 @@ m_detokenize(next, text, sizeof text);</code></pre>
         </tbody>
       </table>
     </div>
-    <p style="color:var(--muted);font-size:14.5px">Tested models: SmolLM2-135M-Instruct, Qwen2.5-0.5B-Instruct, Llama-3.2-1B-Instruct, Qwen3-ASR-0.6B and Soprano-1.1-80M. Nothing here is production ready yet.</p>
+    <p style="color:var(--muted);font-size:14.5px">Tested models: SmolLM2-135M-Instruct, Qwen2.5-0.5B-Instruct, Llama-3.2-1B-Instruct, Qwen3-ASR-0.6B, Soprano-1.1-80M and Vision-Jev 0.8B. Nothing here is production ready yet.</p>
   </div>
 </section>
 
