@@ -28,3 +28,33 @@ jobs:
       - uses: actions/checkout@v5
       - run: make -C runtime/kernels test CC=${{ matrix.cc }}
       - run: make -C runtime/platform test CC=${{ matrix.cc }}
+
+  prebuilt:
+    # examples/prebuilt must be what this commit's converter generates: regenerate them
+    # from the two GGUF inputs (attached to the v0.2.0 release, checked by sha256) and
+    # fail on any difference
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: prebuilt-ggufs-f8adc8d0-0ec5f220
+      - name: Fetch the GGUF inputs
+        run: |
+          mkdir -p models
+          base=https://github.com/antonellof/ggufc/releases/download/v0.2.0
+          for f in smollm2-135m-instruct-q4_k_m.gguf qwen2.5-0.5b-instruct-q4_k_m.gguf; do
+            [ -f models/$f ] || curl -fsSL -o models/$f $base/$f
+          done
+          sha256sum -c - <<'SUMS'
+          f8adc8d0a97b567349c5a41268225ae92aa4fd90bc4d690bd208c3fc2b2ec962  models/smollm2-135m-instruct-q4_k_m.gguf
+          0ec5f2200ab495983cf208ad617760456172439b6b6ba4552968fd3e1fa9b1ef  models/qwen2.5-0.5b-instruct-q4_k_m.gguf
+          SUMS
+      - run: examples/prebuilt/generate.sh
+      - name: The committed examples are up to date
+        run: |
+          git status --porcelain examples/prebuilt
+          git diff --stat --exit-code examples/prebuilt
+          [ -z "$(git status --porcelain examples/prebuilt)" ]

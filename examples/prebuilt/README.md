@@ -3,7 +3,9 @@
 These are generated C projects for common model and target pairs, already compiled from
 the GGUF by `ggufc convert`. You don't need Rust or the GGUF file: a C compiler,
 `make` and the model's `weights.bin` are enough. `generate.sh` rebuilds them all; the
-output is deterministic, so the files only change when the compiler does.
+output is deterministic, so the files only change when the compiler does. CI regenerates them on every push
+from the two GGUF files attached to the v0.2.0 release and fails if they differ from what is
+committed.
 
 | Directory | Model | Target | Build | Tested |
 |---|---|---|---|---|
