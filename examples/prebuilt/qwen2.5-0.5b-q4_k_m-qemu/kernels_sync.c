@@ -1,6 +1,7 @@
 /* Multicore synchronization for M_CORES > 1: a spin barrier and the job counter that
- * m_eval uses to hand each chunk to the worker cores. Compiler builtins (__atomic_*),
- * gcc and clang; no OS. All state lives in m_ctx.sync. */
+ * m_eval uses to hand each chunk to the worker cores; and the counters of the two-tick
+ * mailbox (decision builds, any core count). Compiler builtins (__atomic_*), gcc and
+ * clang; no OS. The model's state lives in m_ctx.sync. */
 
 static inline void k_spin(void) {
 #if defined(__aarch64__)
@@ -10,6 +11,16 @@ static inline void k_spin(void) {
 #endif
 }
 
+/* sequence counters shared between two cores (the two-tick mailbox) */
+static inline uint32_t k_load_acquire(const uint32_t *p) {
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+}
+
+static inline void k_store_release(uint32_t *p, uint32_t v) {
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+}
+
+#if M_CORES > 1
 /* All M_CORES cores wait here; memory written before the barrier by any core is
  * visible after it to every core. */
 static inline void k_barrier(m_sync *s) {
@@ -38,3 +49,4 @@ static inline uint32_t k_wait_job(m_sync *s, uint32_t seen) {
     while ((j = __atomic_load_n(&s->job, __ATOMIC_ACQUIRE)) == seen) k_spin();
     return j;
 }
+#endif

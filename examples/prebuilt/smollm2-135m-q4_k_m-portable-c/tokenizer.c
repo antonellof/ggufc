@@ -307,11 +307,18 @@ static int tok_split_gpt2(const tok_frag *f, int beg, int32_t *out, int *n, int 
 
 #endif
 
-#if M_TOK_PRE == 2 || M_TOK_PRE == 3
+#if M_TOK_PRE == 2 || M_TOK_PRE == 3 || M_TOK_PRE == 5
+/* letters of a word: \p{L}, and for qwen35 (M_TOK_PRE 5) also \p{M} */
+#if M_TOK_PRE == 5
+#define TOK_LM (M_UC_LETTER | M_UC_MARK)
+#else
+#define TOK_LM M_UC_LETTER
+#endif
 static uint32_t tok_lower_ascii(uint32_t c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
 
-/* llama.cpp unicode_regex_split_custom_qwen2 (M_TOK_PRE 2) or _llama3 (3) on
- * [beg, f->end); they differ only in \p{N} against \p{N}{1,3} */
+/* llama.cpp unicode_regex_split_custom_qwen2 (M_TOK_PRE 2), _llama3 (3) or _qwen35 (5)
+ * on [beg, f->end); llama3 differs in \p{N}{1,3} against \p{N}, qwen35 in letter runs
+ * of [\p{L}\p{M}] (TOK_LM) */
 static int tok_split_qwen2(const tok_frag *f, int beg, int32_t *out, int *n, int max) {
     int pos = beg, prev = beg;
     while (pos < f->end) {
@@ -336,9 +343,9 @@ static int tok_split_qwen2(const tok_frag *f, int beg, int32_t *out, int *n, int
             }
         }
         if (!(cpt == '\r' || cpt == '\n' || (flags & M_UC_NUMBER))) { /* [^\r\n\p{L}\p{N}]?\p{L}+ */
-            if ((flags & M_UC_LETTER) || (tok_cls(f, tok_next(f, pos)) & M_UC_LETTER)) {
+            if ((flags & TOK_LM) || (tok_cls(f, tok_next(f, pos)) & TOK_LM)) {
                 pos = tok_next(f, pos);
-                while (tok_cls(f, pos) & M_UC_LETTER) pos = tok_next(f, pos);
+                while (tok_cls(f, pos) & TOK_LM) pos = tok_next(f, pos);
                 TOK_PIECE(pos);
                 continue;
             }
@@ -364,10 +371,10 @@ static int tok_split_qwen2(const tok_frag *f, int beg, int32_t *out, int *n, int
         }
 #endif
         flags2 = cpt == ' ' ? tok_cls(f, tok_next(f, pos)) : flags;
-        if (!(flags2 & (M_UC_SPACE | M_UC_LETTER | M_UC_NUMBER)) && flags) { /* <space>?[^\s\p{L}\p{N}]+[\r\n]* */
+        if (!(flags2 & (M_UC_SPACE | TOK_LM | M_UC_NUMBER)) && flags) { /* <space>?[^\s\p{L}\p{N}]+[\r\n]* */
             uint32_t c2;
             if (cpt == ' ') pos = tok_next(f, pos);
-            while (!(flags2 & (M_UC_SPACE | M_UC_LETTER | M_UC_NUMBER)) && flags2) {
+            while (!(flags2 & (M_UC_SPACE | TOK_LM | M_UC_NUMBER)) && flags2) {
                 pos = tok_next(f, pos);
                 flags2 = tok_cls(f, pos);
             }
@@ -520,7 +527,7 @@ static int tok_fragment(const unsigned char *s, int a, int b, int32_t *out, int 
         return tok_split_gpt2(&f, seg, out, n, max);
     }
     return 0;
-#elif M_TOK_PRE == 2 || M_TOK_PRE == 3
+#elif M_TOK_PRE == 2 || M_TOK_PRE == 3 || M_TOK_PRE == 5
     tok_frag f;
     f.s = s;
     f.end = b;

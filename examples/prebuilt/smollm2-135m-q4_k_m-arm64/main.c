@@ -1155,6 +1155,74 @@ static int run_embd(const char *ids_path, const char *embd_path, int n_gen) {
 }
 #endif
 
+#if defined(M_DECIDE) && !defined(LOGITS_DUMP)
+/* -J <frame file>: drive the simulator (tests/drive/sim.py) over stdin and stdout with
+ * the two-tick runtime (drive.c): this thread is the reflex loop, a second thread the
+ * model's core 0 (the decider); the simulator writes each camera frame into the file,
+ * mapped here. */
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/mman.h>
+
+static m_see drv_see;
+static pthread_mutex_t drv_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t drv_load(const uint32_t *p) {
+    uint32_t v;
+    pthread_mutex_lock(&drv_mu);
+    v = *p;
+    pthread_mutex_unlock(&drv_mu);
+    return v;
+}
+
+static void drv_store(uint32_t *p, uint32_t v) {
+    pthread_mutex_lock(&drv_mu);
+    *p = v;
+    pthread_mutex_unlock(&drv_mu);
+}
+
+static void drv_pause(void) {}
+
+static int drv_getc(void) { return getchar(); }
+
+static void drv_write(const char *s, int n) {
+    fwrite(s, 1, (size_t)n, stdout);
+    fflush(stdout);
+}
+
+static uint64_t drv_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+#include "drive.c"
+
+static void *drv_thread(void *arg) {
+    (void)arg;
+    drv_decider(&ctx, &drv_see);
+    return NULL;
+}
+
+static int run_drive(const char *path) {
+    const size_t bytes = (size_t)M_SEE_W * M_SEE_H * 3;
+    const int fd = open(path, O_RDONLY);
+    const uint8_t *frame = fd < 0 ? MAP_FAILED : (const uint8_t *)mmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0);
+    pthread_t t;
+    if (frame == MAP_FAILED) {
+        fprintf(stderr, "%s: cannot map %lu bytes of frame\n", path, (unsigned long)bytes);
+        return 1;
+    }
+    if (pthread_create(&t, NULL, drv_thread, NULL)) {
+        fprintf(stderr, "cannot start the decider thread\n");
+        return 1;
+    }
+    drv_run(frame);
+    pthread_join(t, NULL);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
 #ifdef M_WEIGHTS_EXTERNAL
     map_weights(argv[0]);
@@ -1176,6 +1244,9 @@ int main(int argc, char **argv) {
 #endif
 #ifdef M_LISTEN_SUB
     if (argc == 3 && strcmp(argv[1], "-L") == 0) return run_listen(argv[2]);
+#endif
+#ifdef M_DECIDE
+    if (argc == 3 && strcmp(argv[1], "-J") == 0) return run_drive(argv[2]);
 #endif
     if (argc >= 3 && argv[1][0] == '-' && (argv[1][1] == 'p' || argv[1][1] == 'H') && !argv[1][2])
         return run_chat(argv[2], argc > 3 ? atoi(argv[3]) : 256, argv[1][1] == 'H');

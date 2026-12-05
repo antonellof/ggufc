@@ -276,6 +276,42 @@ float log10f(float x) {
     return (float)((2.0 * sum + e * 0.6931471805599453) * 0.43429448190325176);
 }
 
+/* log1p: ln(1 + x) in double (1 + x is exact in double for a float x), then rounded
+ * once: the atanh series of the mantissa as in log10f; for |x| < 2^-10 the Taylor
+ * series of ln(1 + x), which avoids the cancellation of 1 + x - 1. */
+float log1pf(float x) {
+    if (x != x || x < -1.0f) return (x - x) / (x - x); /* NaN */
+    if (x == -1.0f) return -1.0f / 0.0f;
+    if (x > 3.4028234663852886e38f) return x;           /* +inf */
+    const double d = (double)x;
+    if (d > -0.0009765625 && d < 0.0009765625) {
+        double term = d, sum = 0.0;
+        for (int k = 1; k < 12; k++) {
+            sum += (k & 1 ? term : -term) / k;
+            term *= d;
+        }
+        return (float)sum;
+    }
+    union {
+        double f;
+        uint64_t u;
+    } v = {1.0 + d};
+    int e = (int)(v.u >> 52) - 1023;
+    v.u = (v.u & 0xfffffffffffffull) | 0x3ff0000000000000ull; /* m in [1, 2) */
+    double m = v.f;
+    if (m > 1.4142135623730951) {
+        m *= 0.5;
+        e++;
+    }
+    const double t = (m - 1.0) / (m + 1.0), t2 = t * t;
+    double term = t, sum = 0.0;
+    for (int k = 1; k < 60; k += 2) {
+        sum += term / k;
+        term *= t2;
+    }
+    return (float)(2.0 * sum + e * 0.6931471805599453);
+}
+
 /* erf: Taylor series for |x| < 2; for 2 <= |x| < 4, 1 - erfc with erfc's continued
  * fraction exp(-x^2) / sqrt(pi) / (x + (1/2) / (x + 1 / (x + (3/2) / (x + ...))))
  * evaluated from the bottom; 1 beyond (erfc(4) is below half an ulp of 1). */

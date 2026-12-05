@@ -38,6 +38,7 @@ static const unsigned long W_ATTN_Q_BIAS_F[M_N_LAYER] = {155525888UL, 166409728U
 static const unsigned long W_ATTN_K_BIAS_F[M_N_LAYER] = {155529472UL, 166413312UL, 177297152UL, 187014400UL, 196731648UL, 207615488UL, 217332736UL, 227049984UL, 237933824UL, 247651072UL, 257368320UL, 268252160UL, 277969408UL, 287686656UL, 298570496UL, 308287744UL, 318004992UL, 328888832UL, 338606080UL, 348323328UL, 359207168UL, 370091008UL, 380974848UL, 391858688UL};
 static const unsigned long W_ATTN_V_BIAS_F[M_N_LAYER] = {155529984UL, 166413824UL, 177297664UL, 187014912UL, 196732160UL, 207616000UL, 217333248UL, 227050496UL, 237934336UL, 247651584UL, 257368832UL, 268252672UL, 277969920UL, 287687168UL, 298571008UL, 308288256UL, 318005504UL, 328889344UL, 338606592UL, 348323840UL, 359207680UL, 370091520UL, 380975360UL, 391859200UL};
 static const unsigned long W_ATTN_V_B[M_N_LAYER] = {0UL, 0UL, 0UL, 177932544UL, 187649792UL, 0UL, 208250880UL, 217968128UL, 0UL, 238569216UL, 248286464UL, 0UL, 268887552UL, 278604800UL, 0UL, 299205888UL, 308923136UL, 0UL, 329524224UL, 339241472UL, 0UL, 0UL, 0UL, 0UL};
+#define M_KV_SLOT(l) (l)
 
 /* RoPE angles folded at convert time, f32 [M_CTX][M_ROPE_HALF] in weights.bin */
 #define M_ROPE_COS 391859712UL
@@ -93,9 +94,9 @@ static void eval_chunk(m_ctx *c, const int32_t *tok, const float *embd, int nb) 
         for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 32768 + b * 128, WF(W_ATTN_V_BIAS_F[l]), 128);
         for (int b = 0; b < nb; b++) k_rope_neox_generic(c->a_f32 + 0 + b * 896, WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF, WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF, 14, 64);
         for (int b = 0; b < nb; b++) k_rope_neox_generic(c->a_f32 + 28672 + b * 128, WF(M_ROPE_COS) + (p0 + b) * M_ROPE_HALF, WF(M_ROPE_SIN) + (p0 + b) * M_ROPE_HALF, 2, 64);
-        for (int b = 0; b < nb; b++) k_copy_f32(c->k_cache[l][p0 + b], c->a_f32 + 28672 + b * 128, 128);
-        for (int b = 0; b < nb; b++) k_copy_f32(c->v_cache[l][p0 + b], c->a_f32 + 32768 + b * 128, 128);
-        for (int b = 0; b < nb; b++) k_attn64_neon(c->a_f32 + 28672 + b * 896, c->a_f32 + 0 + b * 896, &c->k_cache[l][0][0], &c->v_cache[l][0][0], c->a_f32 + 57344, p0 + b + 1, 14, 2, 128, 0.125f);
+        for (int b = 0; b < nb; b++) k_copy_f32(c->k_cache[M_KV_SLOT(l)][p0 + b], c->a_f32 + 28672 + b * 128, 128);
+        for (int b = 0; b < nb; b++) k_copy_f32(c->v_cache[M_KV_SLOT(l)][p0 + b], c->a_f32 + 32768 + b * 128, 128);
+        for (int b = 0; b < nb; b++) k_attn64_neon(c->a_f32 + 28672 + b * 896, c->a_f32 + 0 + b * 896, &c->k_cache[M_KV_SLOT(l)][0][0], &c->v_cache[M_KV_SLOT(l)][0][0], c->a_f32 + 57344, p0 + b + 1, 14, 2, 128, 0.125f, 0, 0, 14);
         for (int b = 0; b < nb; b++) k_quantize_q8_0_neon(c->a_i8 + 0 + b * 896, c->a_u16 + 0 + b * 28, c->a_f32 + 28672 + b * 896, 896);
         k_matmul_q5_0_neon(c->a_f32 + 0, WB(W_ATTN_OUTPUT_B[l]), c->a_i8 + 0, c->a_u16 + 0, nb, 896, 896, 896);
         for (int b = 0; b < nb; b++) k_add_neon(c->a_f32 + 311296 + b * 896, c->a_f32 + 0 + b * 896, 896);
@@ -136,6 +137,23 @@ void m_embed_dump(const int32_t *tok, int nb, float *out) {
 
 void m_init(m_ctx *c) {
     c->pos = 0; /* entries at or after pos are never read, so no memset */
+#ifdef M_DECIDE
+    c->dsys = 0; /* the decision prompt's cached system turn is gone with the cache */
+    c->dvalid = 0;
+#endif
+#ifdef M_MROPE
+    c->rpos = 0;
+#endif
+#ifdef M_SSM_LAYERS
+    /* DeltaNet layers carry state from token to token: it starts at zero */
+    {
+        float *s = &c->ssm_conv[0][0][0];
+        long i;
+        for (i = 0; i < (long)(sizeof c->ssm_conv / sizeof(float)); i++) s[i] = 0.0f;
+        s = &c->ssm_state[0][0][0][0];
+        for (i = 0; i < (long)(sizeof c->ssm_state / sizeof(float)); i++) s[i] = 0.0f;
+    }
+#endif
 }
 
 #if M_CORES > 1
@@ -145,10 +163,18 @@ void m_init(m_ctx *c) {
  * can publish the next one. */
 #define M_JOB_CHUNK 1u
 #define M_JOB_HEAD 2u
+#define M_JOB_SEE 3u /* decision heads: the vision tower on every core */
+#ifdef M_DECIDE
+static void d_see_job(m_ctx *c, int core);
+#endif
 
 static void run_job(m_ctx *c, int core) {
     if (c->sync.kind == M_JOB_CHUNK) {
         eval_chunk(c, c->sync.tok, c->sync.embd, c->sync.nb, c->sync.p0, core);
+#ifdef M_DECIDE
+    } else if (c->sync.kind == M_JOB_SEE) {
+        d_see_job(c, core);
+#endif
     } else {
         head_row(c, c->sync.row, c->sync.logits, core);
     }
@@ -185,10 +211,21 @@ static void head(m_ctx *c, int r, float *logits) {
 #define head(c, r, logits) head_row(c, r, logits)
 #endif
 
-/* m_eval and m_eval_embd: tok ids, or embd rows when embd is set */
-static int eval_any(m_ctx *c, const int32_t *tok, const float *embd, int n, float *logits) {
+/* m_eval and m_eval_embd: tok ids, or embd rows when embd is set; nx > 0: the rows
+ * are an image grid nx wide (M-RoPE positions, m_eval_image) */
+static int eval_any(m_ctx *c, const int32_t *tok, const float *embd, int n, int nx, float *logits) {
     for (int done = 0; done < n;) {
         const int nb = n - done < M_UBATCH ? n - done : M_UBATCH;
+#ifdef M_MROPE
+        for (int b = 0; b < nb; b++) {
+            const int i = done + b;
+            c->rp[b][0] = nx ? c->rpos : c->rpos + i;
+            c->rp[b][1] = nx ? c->rpos + i / nx : c->rpos + i;
+            c->rp[b][2] = nx ? c->rpos + i % nx : c->rpos + i;
+        }
+#else
+        (void)nx;
+#endif
         chunk(c, embd ? 0 : tok + done, embd ? embd + (long)done * M_DIM : 0, nb);
 #ifdef LOGITS_DUMP
         for (int b = 0; b < nb; b++) {
@@ -211,14 +248,32 @@ int m_eval(m_ctx *c, const int32_t *tok, int n, float *logits) {
     for (int i = 0; i < n; i++) {
         if (tok[i] < 0 || tok[i] >= M_VOCAB) return M_ERR_ARG;
     }
-    return eval_any(c, tok, 0, n, logits);
+    eval_any(c, tok, 0, n, 0, logits);
+#ifdef M_MROPE
+    c->rpos += n;
+#endif
+    return 0;
 }
 
 int m_eval_embd(m_ctx *c, const float *embd, int n, float *logits) {
     if (n <= 0 || !embd) return M_ERR_ARG;
     if (c->pos + n > M_CTX) return M_ERR_CTX_FULL;
-    return eval_any(c, 0, embd, n, logits);
+    eval_any(c, 0, embd, n, 0, logits);
+#ifdef M_MROPE
+    c->rpos += n;
+#endif
+    return 0;
 }
+
+#ifdef M_MROPE
+int m_eval_image(m_ctx *c, const float *embd, int nx, int ny, float *logits) {
+    if (!embd || nx <= 0 || ny <= 0 || nx > M_CTX || ny > M_CTX) return M_ERR_ARG;
+    if (c->pos + nx * ny > M_CTX) return M_ERR_CTX_FULL;
+    eval_any(c, 0, embd, nx * ny, nx, logits);
+    c->rpos += nx > ny ? nx : ny;
+    return 0;
+}
+#endif
 
 int m_hidden(m_ctx *c, float *out) {
     if (!out || c->pos == 0) return M_ERR_ARG;

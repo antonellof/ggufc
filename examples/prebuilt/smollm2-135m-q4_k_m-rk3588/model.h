@@ -11,6 +11,7 @@
 #define M_N_KV_HEAD 3
 #define M_HEAD_DIM 64
 #define M_KV_ROW 192
+#define M_KV_LAYERS 30
 #define M_VOCAB 49152
 #define M_CTX 2048
 #define M_UBATCH 32
@@ -57,8 +58,8 @@ struct m_ctx {
     m_sync sync;  /* multicore: barrier and job state, must start zeroed */
     int32_t pos; /* tokens in the KV cache */
     int32_t hrow; /* row of the last position in the last chunk (m_hidden) */
-    float k_cache[M_N_LAYER][M_CTX][M_KV_ROW];
-    float v_cache[M_N_LAYER][M_CTX][M_KV_ROW];
+    float k_cache[M_KV_LAYERS][M_CTX][M_KV_ROW];
+    float v_cache[M_KV_LAYERS][M_CTX][M_KV_ROW];
     float a_f32[M_ARENA_F32];    /* activations, offsets planned at convert time */
     int8_t a_i8[M_ARENA_I8];     /* activations quantized to Q8_0 */
     uint16_t a_u16[M_ARENA_U16]; /* their fp16 scales */
@@ -90,6 +91,12 @@ int32_t m_sample(const float *logits, const m_sample_cfg *cfg, uint32_t *rng);
 int m_chat_prefix(int role, int32_t *out, int max);
 int m_hidden(m_ctx *c, float *out); /* M_DIM floats: final normalized hidden state of the last position */
 int m_eval_embd(m_ctx *c, const float *embd, int n, float *logits); /* as m_eval, with n rows of M_DIM floats as input embeddings */
+#ifdef M_MROPE
+/* nx * ny rows of M_DIM floats (a merged image grid, row major) at the M-RoPE positions
+ * of an image: t = p, y = p + row, x = p + col (p the next text position); text then
+ * continues at p + max(nx, ny). Uses nx * ny KV entries. */
+int m_eval_image(m_ctx *c, const float *embd, int nx, int ny, float *logits);
+#endif
 #if M_CORES > 1
 /* Run by the platform on each of cores 1 .. M_CORES - 1 (a thread or a started CPU)
  * after the context is zeroed; never returns. m_eval runs on core 0 and shares every

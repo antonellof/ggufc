@@ -45,7 +45,7 @@ $(B)/model.o: $(SRC)
 	@mkdir -p $(B)
 	$(CC) $(STRICT) $(CFLAGS) $(LIBFLAGS) $(WEXT) -c model.c -o $@
 
-$(B)/main.o: main.c model.h
+$(B)/main.o: main.c $(SRC)
 	@mkdir -p $(B)
 	$(CC) $(STRICT) $(CFLAGS) $(WEXT) -c main.c -o $@
 

@@ -114,6 +114,18 @@ static inline void k_layernorm_generic(float *y, const float *x, const float *w,
     }
 }
 
+/* In place GELU, tanh form (PyTorch gelu approximate="tanh"):
+ * 0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3))), tanh(u) = 1 - 2 / (1 + e^(2u))
+ * (the libm free runtime has expf only). */
+static inline void k_gelu_tanh_generic(float *x, int n) {
+    for (int i = 0; i < n; i++) {
+        const float v = x[i];
+        const float u = 0.79788456080286535588f * (v + 0.044715f * v * v * v);
+        const float t = 1.0f - 2.0f / (1.0f + expf(2.0f * u));
+        x[i] = 0.5f * v * (1.0f + t);
+    }
+}
+
 /* In place GELU with erf (ggml_gelu_erf): 0.5 x (1 + erf(x / sqrt 2)). */
 static inline void k_gelu_erf_generic(float *x, int n) {
     for (int i = 0; i < n; i++) {
@@ -471,12 +483,17 @@ static inline void k_dequant_row_q6_K(float *y, const uint8_t *w, int cols) {
 /* Causal attention for one query vector, all heads, grouped query attention.
  * q: [n_head][hd], kc/vc: position j at kc + j * kv_stride, kv head g at + g * hd.
  * out: [n_head][hd]. att: scratch of n_pos floats. scale applied as dot * scale. */
-static inline void k_attn_generic(float *out, const float *q, const float *kc, const float *vc, float *att, int n_pos,
-                                  int n_head, int n_kv_head, int hd, int kv_stride, float scale) {
+/* Heads [h0, h1) only; head h keeps its scores at att + h * att_stride (0: one shared
+ * row, single core; the row length otherwise, so cores sharing the heads do not share
+ * scratch). */
+static inline void k_attn_generic(float *out, const float *q, const float *kc, const float *vc, float *att0, int n_pos,
+                                  int n_head, int n_kv_head, int hd, int kv_stride, float scale, int att_stride, int h0,
+                                  int h1) {
     const int gqa = n_head / n_kv_head;
-    for (int h = 0; h < n_head; h++) {
+    for (int h = h0; h < h1; h++) {
         const int g = h / gqa;
         const float *qh = q + h * hd;
+        float *att = att0 + (long)h * att_stride;
         for (int j = 0; j < n_pos; j++) att[j] = k_dot_f32_generic(qh, kc + (long)j * kv_stride + g * hd, hd) * scale;
         k_softmax_generic(att, n_pos);
         float *oh = out + h * hd;
@@ -527,6 +544,140 @@ static inline void k_rope_norm_generic(float *x, const float *cs, const float *s
             const float x1 = v[2 * i + 1];
             v[2 * i] = x0 * cs[i] - x1 * sn[i];
             v[2 * i + 1] = x0 * sn[i] + x1 * cs[i];
+        }
+    }
+}
+
+/* ---- hybrid models (qwen35): gated attention and gated DeltaNet ---- */
+
+/* NEOX RoPE over the first rot dims of each head (pairs i, i + rot/2), the rest kept:
+ * ggml_rope with n_dims < head size. */
+static inline void k_rope_neox_part_generic(float *x, const float *cs, const float *sn, int n_heads, int hd, int rot) {
+    const int half = rot / 2;
+    for (int h = 0; h < n_heads; h++) {
+        float *v = x + h * hd;
+        for (int i = 0; i < half; i++) {
+            const float x0 = v[i];
+            const float x1 = v[i + half];
+            v[i] = x0 * cs[i] - x1 * sn[i];
+            v[i + half] = x0 * sn[i] + x1 * cs[i];
+        }
+    }
+}
+
+/* Interleaved M-RoPE (llama.cpp GGML_ROPE_TYPE_IMROPE, NEOX pairs (i, i + rot/2) over
+ * the first rot dims): pair i takes the angle of position p[1] (y) when i % 3 == 1 and
+ * i < 3 * s1, p[2] (x) when i % 3 == 2 and i < 3 * s2, p[0] (t) when i % 3 == 0 and
+ * i < 3 * s0, else position 0. cs, sn: the tables [M_CTX][rot / 2]. */
+static inline void k_rope_imrope_generic(float *x, const float *cs, const float *sn, const int32_t *p, int n_heads, int hd, int rot, int s0, int s1, int s2) {
+    const int half = rot / 2;
+    for (int i = 0; i < half; i++) {
+        const int m = i % 3;
+        const int32_t q = (m == 1 && i < 3 * s1) ? p[1] : (m == 2 && i < 3 * s2) ? p[2] : (m == 0 && i < 3 * s0) ? p[0] : 0;
+        const float c = cs[(long)q * half + i], s = sn[(long)q * half + i];
+        for (int h = 0; h < n_heads; h++) {
+            float *v = x + h * hd;
+            const float x0 = v[i], x1 = v[i + half];
+            v[i] = x0 * c - x1 * s;
+            v[i + half] = x0 * s + x1 * c;
+        }
+    }
+}
+
+/* y = x[off .. off + n] */
+static inline void k_slice_f32(float *y, const float *x, int off, int n) {
+    for (int i = 0; i < n; i++) y[i] = x[off + i];
+}
+
+/* x holds heads rows of [a (d) | b (d)]: split into a and b (heads x d each) */
+static inline void k_split_heads_f32(float *a, float *b, const float *x, int heads, int d) {
+    for (int h = 0; h < heads; h++) {
+        for (int i = 0; i < d; i++) {
+            a[h * d + i] = x[h * 2 * d + i];
+            b[h * d + i] = x[h * 2 * d + d + i];
+        }
+    }
+}
+
+/* x *= sigmoid(g), ggml_sigmoid then ggml_mul */
+static inline void k_sigmoid_mul_generic(float *x, const float *g, int n) {
+    for (int i = 0; i < n; i++) x[i] = x[i] * (1.0f / (1.0f + expf(-g[i])));
+}
+
+/* Causal depthwise convolution of one token, then SiLU (ggml_ssm_conv + ggml_silu):
+ * channel c sums w[c][j] * window[j] over the taps, window = the taps - 1 carried
+ * inputs (oldest first) and the token; the carried inputs then shift by one. state is
+ * [taps - 1][ch]; w is [ch][taps]. Channels [c0, c1) only (multicore: each core
+ * owns a range of channels, which are independent). */
+static inline void k_ssm_conv_silu_generic(float *y, const float *x, const float *w, float *state, int taps, int ch, int c0,
+                                           int c1) {
+    for (int c = c0; c < c1; c++) {
+        float sumf = 0.0f;
+        for (int j = 0; j < taps - 1; j++) sumf += state[j * ch + c] * w[c * taps + j];
+        sumf += x[c] * w[c * taps + taps - 1];
+        y[c] = sumf / (1.0f + expf(-sumf));
+    }
+    for (int j = 0; j < taps - 2; j++)
+        for (int c = c0; c < c1; c++) state[j * ch + c] = state[(j + 1) * ch + c];
+    for (int c = c0; c < c1; c++) state[(taps - 2) * ch + c] = x[c];
+}
+
+/* ggml_vec_dot_f32 / ggml_vec_mad_f32 in plain loops */
+static inline float k_dot_f32(const float *a, const float *b, int n) {
+    float s = 0.0f;
+    for (int i = 0; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+
+/* l2 norm as llama.cpp's build_gdn_l2_norm: rms_norm(x, eps / n) * (1 / sqrt(n)) */
+static inline void k_l2norm_gdn(float *y, const float *x, int n, float eps) {
+    double sum = 0.0;
+    for (int i = 0; i < n; i++) sum += (double)(x[i] * x[i]);
+    const float mean = (float)(sum / n);
+    const float scale = 1.0f / sqrtf(mean + eps / (float)n);
+    const float post = 1.0f / sqrtf((float)n);
+    for (int i = 0; i < n; i++) y[i] = (x[i] * scale) * post;
+}
+
+/* One token of a gated DeltaNet layer (llama.cpp qwen35 build_layer_attn_linear and
+ * ggml's gated_delta_net, scalar gate): qkv = [q (hk heads of s) | k (hk x s) |
+ * v (hv x s)] after the convolution; q and k are l2 normalized; per v head h:
+ * g = softplus(alpha + dt) * a, b = sigmoid(beta), S *= exp(g),
+ * delta_j = (v_j - S_j . k) b, S_j += k delta_j, o_j = (S_j . q) / sqrt(s), where row j
+ * of the head's state holds column j of the delta rule matrix. Then
+ * y = rms_norm(o of each head) * norm * silu(z). state is [hv][s][s]. V heads [h0, h1)
+ * only (multicore: heads are independent). */
+static inline void k_delta_net_generic(float *y, const float *qkv, const float *z, const float *beta, const float *alpha,
+                                       const float *a, const float *dt, const float *norm, float *state,
+                                       int hk, int hv, int s, float eps, int h0, int h1) {
+    float qn[512], kn[512], delta[512];
+    const float scale = 1.0f / sqrtf((float)s);
+    (void)hv;
+    for (int h = h0; h < h1; h++) {
+        const int hq = h % hk;
+        k_l2norm_gdn(qn, qkv + hq * s, s, eps);
+        k_l2norm_gdn(kn, qkv + hk * s + hq * s, s, eps);
+        const float *v = qkv + 2 * hk * s + h * s;
+        const float sp_in = alpha[h] + dt[h];
+        const float sp = sp_in > 20.0f ? sp_in : log1pf(expf(sp_in));
+        const float g = sp * a[h];
+        const float b = 1.0f / (1.0f + expf(-beta[h]));
+        float *S = state + (long)h * s * s;
+        const float eg = expf(g);
+        for (int i = 0; i < s * s; i++) S[i] *= eg;
+        for (int j = 0; j < s; j++) delta[j] = (v[j] - k_dot_f32(S + j * s, kn, s)) * b;
+        for (int j = 0; j < s; j++)
+            for (int i = 0; i < s; i++) S[j * s + i] += kn[i] * delta[j];
+        float *o = y + h * s;
+        for (int j = 0; j < s; j++) o[j] = k_dot_f32(S + j * s, qn, s) * scale;
+        /* gated RMS norm of the head */
+        double sum = 0.0;
+        for (int j = 0; j < s; j++) sum += (double)(o[j] * o[j]);
+        const float mean = (float)(sum / s);
+        const float rs = 1.0f / sqrtf(mean + eps);
+        for (int j = 0; j < s; j++) {
+            const float zz = z[h * s + j];
+            o[j] = ((o[j] * rs) * norm[j]) * (zz / (1.0f + expf(-zz)));
         }
     }
 }

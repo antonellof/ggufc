@@ -13,6 +13,11 @@
  *                  that the boot loader put at ADDR (hex; QEMU -device
  *                  loader,file=..,addr=..,force-raw=on); a voice agent answers the transcript
  *   listen=S       (speech recognizer, voice agent) the same, recorded from virtio-sound
+ *   drive=ADDR     (decision models) drive the simulator on the console (drive.c,
+ *                  tests/drive/sim.py): the reflex loop on one more CPU than the model's,
+ *                  the model's core 0 on this one; the simulator writes each camera frame
+ *                  (M_SEE_W x M_SEE_H RGB8) at ADDR (hex) in RAM, the DMA buffer of a
+ *                  camera (QEMU: guest RAM in a shared file the simulator maps)
  *   prompt=TEXT    the question; must be last, takes the rest of the line. Without it
  *                  the image reads questions from the console, one per line, as one
  *                  conversation (the KV cache keeps the turns; "/reset" starts over,
@@ -465,7 +470,7 @@ static int weights_from_initrd(void) {
 #endif
 
 /* ---- starting other CPUs: workers, or the main core the image moves to ---- */
-#if M_CORES > 1 || defined(M_CPU_LIST)
+#if M_CORES > 1 || defined(M_CPU_LIST) || defined(M_DECIDE)
 extern char m_secondary_entry[];
 
 static int64_t psci_cpu_on(uint64_t mpidr, uint64_t entry, uint64_t context) {
@@ -583,6 +588,74 @@ static int start_cores(void) {
     }
     t_cores = ticks();
     return 0;
+}
+#endif
+
+#ifdef M_DECIDE
+/* ---- driving demo (bootarg drive=): drive.c's reflex loop on CPU index M_CORES, the
+ * console its link to the simulator; the decider on the main core ---- */
+static m_see see_st __attribute__((section(".noinit")));
+static uint64_t drive_addr;
+static uint32_t drive_done;
+
+static uint32_t drv_load(const uint32_t *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
+static void drv_store(uint32_t *p, uint32_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
+static void drv_pause(void) { __asm__ volatile("yield"); }
+static int drv_getc(void) { return getc_(); }
+
+static void drv_write(const char *s, int n) {
+    int i;
+    for (i = 0; i < n; i++) putc_(s[i]);
+}
+
+static uint64_t drv_now_us(void) {
+    const uint64_t t = ticks();
+    return t / freq * 1000000u + t % freq * 1000000u / freq;
+}
+
+#include "drive.c"
+
+static void drive_reflex(void) {
+    drv_run((const uint8_t *)(uintptr_t)drive_addr);
+    drv_store(&drive_done, 1u);
+    for (;;) __asm__ volatile("wfe");
+}
+
+/* Start the reflex CPU: the first CPU of the list after the model's cores. */
+static int start_reflex(void) {
+    const uint64_t self = self_mpidr();
+#ifdef M_CPU_LIST
+    static const uint64_t list[] = {M_CPU_LIST};
+    const int n_list = (int)(sizeof list / sizeof list[0]);
+#else
+    const uint64_t *const list = cpu_mpidr;
+    const int n_list = n_cpus;
+#endif
+    int i, core = 1;
+    for (i = 0; i < n_list; i++) {
+        if (list[i] == self) continue;
+        if (core++ == M_CORES) return start_cpu(list[i], M_CORES);
+    }
+    puts_("ggufc: drive= needs ");
+    put_u64(M_CORES + 1);
+    puts_(" cpus (the model's and the reflex loop's)\n");
+    return -1;
+}
+
+static void drive(void) {
+    const uint64_t a = drive_addr, end = a + (uint64_t)M_SEE_W * M_SEE_H * 3;
+    if (a < mem_base || end > mem_base + mem_size || (a < (uint64_t)(uintptr_t)__image_end && end > (uint64_t)(uintptr_t)__image_start)) {
+        puts_("drive=: the frame buffer must be in RAM, outside the image\n");
+        return;
+    }
+    puts_("drive: frame buffer 0x");
+    put_hex64(a);
+    puts_(", reflex loop on cpu index ");
+    put_u64(M_CORES);
+    puts_("\n");
+    if (start_reflex() != 0) return;
+    drv_decider(&ctx, &see_st); /* until the simulator ends the drive */
+    while (!drv_load(&drive_done)) drv_pause();
 }
 #endif
 
@@ -1217,6 +1290,17 @@ static const char *parse_bootargs(void) {
         if (prefix(s, "max_tokens=")) max_tokens = parse_int(s + 11);
         if (prefix(s, "shutdown=1")) shutdown_after = 1;
         if (prefix(s, "hash=1")) hash_mode = 1;
+#ifdef M_DECIDE
+        if (prefix(s, "drive=")) {
+            const char *h = s + 6;
+            if (h[0] == '0' && (h[1] == 'x' || h[1] == 'X')) h += 2;
+            for (drive_addr = 0;; h++) {
+                const int d = *h >= '0' && *h <= '9' ? *h - '0' : *h >= 'a' && *h <= 'f' ? *h - 'a' + 10 : *h >= 'A' && *h <= 'F' ? *h - 'A' + 10 : -1;
+                if (d < 0) break;
+                drive_addr = drive_addr * 16 + (uint64_t)d;
+            }
+        }
+#endif
 #ifdef M_SAY_SUB
         if (prefix(s, "voice=1")) voice_on = 1;
 #endif
@@ -1241,6 +1325,13 @@ static void run_main(void);
 void m_platform_secondary(int core);
 void m_platform_secondary(int core) {
     (void)core;
+#ifdef M_DECIDE
+    if (core == M_CORES) {
+        mmu_enable();
+        drive_reflex();
+        return;
+    }
+#endif
 #if M_CORES > 1
     if (core != 0) {
         worker(core);
@@ -1348,6 +1439,16 @@ static void run_main(void) {
     if ((audio_n > 0 || listen_s > 0) && shutdown_after) {
         psci_system_off();
         puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+    }
+#endif
+#ifdef M_DECIDE
+    if (drive_addr) {
+        drive();
+        if (shutdown_after) {
+            psci_system_off();
+            puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+        }
+        for (;;) __asm__ volatile("wfe");
     }
 #endif
     if (prompt) {
