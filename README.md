@@ -22,6 +22,12 @@
 
 *QEMU cannot feed a sound file to a virtual microphone, so its loader puts the recorded question (spoken by the same TTS model) in the image's RAM (`audio=`); the video plays it while the command is typed. The image's answer is what QEMU recorded from its virtio-sound device ([`docs/demo-agent.tape`](docs/demo-agent.tape), [`docs/make_agent_video.sh`](docs/make_agent_video.sh)). `tests/image/agent.sh` checks what it heard, the answer and the spoken audio against the hosted build, bit for bit.*
 
+**It boots into a voice.** The same three models, now talking in real time: power on, and 13 ms after kernel entry the image is listening. It detects when you stop speaking, transcribes, streams the answer into the voice clause by clause, and listens again, with no Linux in the VM. **[Watch it with sound on YouTube (71 s)](https://youtu.be/tds7e9E7x6A)** (or [the MP4](docs/demo-talk.mp4)).
+
+[![The serial console of an arm64 kernel image booting in QEMU, then a machine eye that listens and answers by voice](docs/demo-talk.gif)](https://youtu.be/tds7e9E7x6A)
+
+*The console is the image's real serial output at the times it was printed. QEMU has no virtual microphone input, so the boot loader puts the recorded questions in RAM (`talk=1 micfile=ADDR,N`) and the image reads them at the pace of its timer, pausing while it answers. Replies start 1.4 to 2.0 s after the speaker stops, with the speech recognizer on one core (620 ms median on the Mac with 4 + 4 cores). `tests/talk/image_check.py` checks what it heard, every answer and every audio sample against the hosted build, bit for bit.*
+
 **Seeing and deciding in real time.** A vision-language model, [Vision-Jev 0.8B](https://github.com/LMDHQ-0420/Vision-Jev) (Qwen3.5-0.8B with a vision tower and calibrated decision heads), compiled to C and driving a simulated car. The model answers six yes/no questions about each camera frame about twice a second; a reflex loop on its own core answers every 20 Hz sensor tick at once and never waits for the model. **[Watch it on YouTube (2 min)](https://youtu.be/2g4YEBnGS2Y)**: the build running as a kernel image in QEMU, with no OS in the VM.
 
 [![Recording: a simulated car stops at a red light and drives on when it turns green; beside it the camera frame the model sees, its answers as bars, and the kernel image's serial console with each decision as it arrives](docs/demo-drive.gif)](https://youtu.be/2g4YEBnGS2Y)

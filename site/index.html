@@ -130,6 +130,10 @@ footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--m
       <iframe class="video" src="https://www.youtube-nocookie.com/embed/2g4YEBnGS2Y" title="GGUFC real-time driving decisions demo" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
       <figcaption><b>Seeing and deciding in real time</b>: Vision-Jev 0.8B, a vision-language model, compiled to C and driving a simulated car. It answers six yes/no questions per camera frame about twice a second, while a reflex loop on its own core replies to every 20 Hz sensor tick. It runs as a kernel image in QEMU, with no OS in the VM (decisions p50 408 ms, max 480 ms). It also makes mistakes you can see: a parked car read as a person.</figcaption>
     </figure>
+    <figure style="margin-bottom:24px">
+      <iframe class="video" src="https://www.youtube-nocookie.com/embed/tds7e9E7x6A" title="GGUFC: it boots into a voice" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
+      <figcaption><b>It boots into a voice</b>: speech recognizer, chat model and voice in one arm64 kernel image. QEMU powers on, the image is listening 13 ms after kernel entry and holds a spoken conversation in real time, with no OS in the VM. Every word and audio sample matches the hosted build bit for bit.</figcaption>
+    </figure>
     <div class="videos">
       <figure>
         <iframe class="video" src="https://www.youtube-nocookie.com/embed/cxrSwWr6oBE" title="GGUFC voice agent demo" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
