@@ -33,6 +33,7 @@ type SeeWeightRef = ggufc_ir::see::SeeWeight;
 const SAY_C: &str = include_str!("../../../runtime/lib/say.c");
 const LISTEN_C: &str = include_str!("../../../runtime/lib/listen.c");
 const TALK_C: &str = include_str!("../../../runtime/lib/talk.c");
+const TALK_CORE_H: &str = include_str!("../../../runtime/lib/talk_core.h");
 
 /// C string literal; bytes outside printable ASCII as three digit octal escapes.
 fn c_string(s: &str) -> String {
@@ -1021,7 +1022,7 @@ clean:
         cflags = info.cflags.join(" "),
         neon = if k.cfg.isa == Isa::Neon { " kernels_neon.c" } else { "" },
         sync = if mc || k.decide.is_some() { " kernels_sync.c" } else { "" },
-        drive = if k.decide.is_some() { " drive.c" } else if talk { " talk.c" } else { "" },
+        drive = if k.decide.is_some() { " drive.c" } else if talk { " talk.c talk_core.h" } else { "" },
         libs = if mc || k.decide.is_some() || talk || info.hear_sub { "-lm -lpthread" } else { "-lm" },
         sayh = if own_say { " say.h".to_owned() } else { sub_h },
         sayflags = sub_f,
@@ -1063,6 +1064,7 @@ clean:
     }
     if talk {
         files.push(File { name: "talk.c", text: TALK_C.to_owned() });
+        files.push(File { name: "talk_core.h", text: TALK_CORE_H.to_owned() });
     }
     if let (true, Some(v)) = (own_say, &k.voice) {
         let max = v.max_push.max(v.max_end);
