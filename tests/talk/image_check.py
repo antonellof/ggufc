@@ -1,4 +1,4 @@
-"""R7 gate: the kernel image's talk=1 run against the hosted model -R on the same
+"""The kernel image's talk=1 run against the hosted model -R on the same
 microphone file. Per turn: segment, heard ids, answer ids, logits CRC-32 and clauses
 equal (segment lengths: the hosted times include the answers); the answers' audio
 (QEMU wav, s16) bit identical to the hosted speaker stream rounded to s16; latency p50 / p99 / max.

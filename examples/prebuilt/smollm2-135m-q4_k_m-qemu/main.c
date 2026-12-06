@@ -27,6 +27,8 @@
  *   model -V <feats.f32> <out.pcm>   (with a speech decoder) frames of M_DIM floats
  *                      through m_voice_push one by one, then m_voice_end; writes the
  *                      float32 PCM (M_VOICE_RATE Hz)
+ *   model -R [in.f32 out.f32]   (voice agent build) realtime voice chat, see talk.c;
+ *                      -T <in.f32>: its voice activity detector alone
  *   model -s "text" <out.wav>   (with a speech decoder) text to speech: the prompt
  *                      [STOP][TEXT]text[START], greedy tokens until [STOP], each hidden
  *                      state that predicted a token streamed through m_voice_push;
@@ -136,26 +138,39 @@ static void map_weights(const char *argv0) {
 static m_ctx ctx;
 static int32_t ids[M_CTX];
 
-#if M_CORES > 1
+#if M_CORES > 1 || (defined(M_LISTEN_SUB) && LISTEN_CORES > 1 && !defined(LOGITS_DUMP))
 #include <pthread.h>
 
+static void start(void *(*fn)(void *), long i) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, fn, (void *)i)) {
+        fprintf(stderr, "cannot start worker thread %ld\n", i);
+        exit(1);
+    }
+}
+#endif
+#if M_CORES > 1
 static void *worker(void *arg) {
     m_worker(&ctx, (int)(long)arg);
     return NULL;
 }
+#endif
+#if defined(M_LISTEN_SUB) && LISTEN_CORES > 1 && !defined(LOGITS_DUMP)
+/* the voice agent's recognizer runs on its own LISTEN_CORES cores */
+static void *listen_thread(void *arg) {
+    listen_worker((int)(long)arg);
+    return NULL;
+}
+#endif
 
 static void start_workers(void) {
-    for (long i = 1; i < M_CORES; i++) {
-        pthread_t t;
-        if (pthread_create(&t, NULL, worker, (void *)i)) {
-            fprintf(stderr, "cannot start worker thread %ld\n", i);
-            exit(1);
-        }
-    }
-}
-#else
-static void start_workers(void) {}
+#if M_CORES > 1
+    for (long i = 1; i < M_CORES; i++) start(worker, i);
 #endif
+#if defined(M_LISTEN_SUB) && LISTEN_CORES > 1 && !defined(LOGITS_DUMP)
+    for (long i = 1; i < LISTEN_CORES; i++) start(listen_thread, i);
+#endif
+}
 
 static double now_ms(void) {
     struct timespec ts;
@@ -225,6 +240,7 @@ static int build_chat(const char *system, const char *question, int *n) {
     question = trim(question, tq, (int)sizeof tq);
 #endif
     *n = 0;
+    if (!system) system = getenv("GGUFC_SYSTEM"); /* a system turn for -p, -i and the chat */
     if (system) {
         if (add(M_ROLE_SYSTEM, 0, n) || add(-1, system, n) || add(M_ROLE_END, 0, n)) return -1;
     } else if (add(M_ROLE_DEFAULT_SYSTEM, 0, n)) {
@@ -1046,7 +1062,7 @@ static int run_hear_dump(const char *in, const char *out) {
     const int n = read_audio(in);
     if (n < 0) return 1;
     const double t0 = now_ms();
-    const int rows = m_hear_encode(&hear_state, hear_pcm, n, hear_embd);
+    const int rows = m_hear_encode_on(&ctx, &hear_state, hear_pcm, n, hear_embd);
     const double t1 = now_ms();
     FILE *f = fopen(out, "wb");
     if (rows < 0 || !f || fwrite(hear_embd, sizeof(float) * M_DIM, (size_t)rows, f) != (size_t)rows) {
@@ -1067,7 +1083,7 @@ static int run_transcribe(const char *in, int n_gen, int show) {
     const int n = read_audio(in);
     if (n < 0) return 1;
     const double t0 = now_ms();
-    const int rows = m_hear_encode(&hear_state, hear_pcm, n, hear_embd);
+    const int rows = m_hear_encode_on(&ctx, &hear_state, hear_pcm, n, hear_embd);
     const double t1 = now_ms();
     int32_t p[64];
     int np = 0;
@@ -1153,6 +1169,10 @@ static int run_embd(const char *ids_path, const char *embd_path, int n_gen) {
     printf("\n");
     return 0;
 }
+#endif
+
+#if defined(M_LISTEN_SUB) && defined(M_SAY) && !defined(LOGITS_DUMP)
+#include "talk.c"
 #endif
 
 #if defined(M_DECIDE) && !defined(LOGITS_DUMP)
@@ -1244,6 +1264,11 @@ int main(int argc, char **argv) {
 #endif
 #ifdef M_LISTEN_SUB
     if (argc == 3 && strcmp(argv[1], "-L") == 0) return run_listen(argv[2]);
+#ifdef M_SAY
+    if (argc == 3 && strcmp(argv[1], "-T") == 0) return run_vad(argv[2]);
+    if (argc == 2 && strcmp(argv[1], "-R") == 0) return run_talk(NULL, NULL);
+    if (argc == 4 && strcmp(argv[1], "-R") == 0) return run_talk(argv[2], argv[3]);
+#endif
 #endif
 #ifdef M_DECIDE
     if (argc == 3 && strcmp(argv[1], "-J") == 0) return run_drive(argv[2]);

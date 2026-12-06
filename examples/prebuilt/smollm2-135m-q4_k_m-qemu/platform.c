@@ -13,6 +13,8 @@
  *                  that the boot loader put at ADDR (hex; QEMU -device
  *                  loader,file=..,addr=..,force-raw=on); a voice agent answers the transcript
  *   listen=S       (speech recognizer, voice agent) the same, recorded from virtio-sound
+ *   talk=1         (voice agent) realtime voice chat: listen, answer, speak, repeat;
+ *                  micfile=ADDR,N takes the microphone from N float32 16 kHz samples in RAM
  *   drive=ADDR     (decision models) drive the simulator on the console (drive.c,
  *                  tests/drive/sim.py): the reflex loop on one more CPU than the model's,
  *                  the model's core 0 on this one; the simulator writes each camera frame
@@ -1266,6 +1268,328 @@ static void answer(const char *question, int cont) {
 #endif
 }
 
+#if defined(M_SAY_SUB) && defined(M_LISTEN_SUB)
+/* ---- talk=1: the realtime voice chat (as the hosted model -R), one cooperative loop ----
+ * Listening: 20 ms frames from the capture source into the detector (talk_core.h); at
+ * silence onset the segment is transcribed at once, and the frames that came meanwhile
+ * are then read: if speech resumed, the transcript is dropped. Reply: chat tokens, TTS
+ * steps and device feeding interleaved, the TTS first while less than 0.5 s of audio is
+ * queued. Half duplex: the capture source is paused while the answer plays.
+ * Capture: micfile=ADDR,N (float32 16 kHz samples placed by the boot loader, read at the
+ * timer's pace, rewound to the last frame the detector took when a turn ends, so the
+ * segments depend on the file only) or the virtio-sound input stream. One JSON line per
+ * turn (guest times in ms since entry). */
+#include "rt.h"
+#include "talk_core.h"
+
+#define TK_CAP (1L << 20)  /* capture ring, 65 s at 16 kHz */
+#define TK_PLAY (1L << 20) /* playback ring, 32 s at 32 kHz */
+#define TK_AHEAD (SAY_RATE / 2)
+typedef char tk_rate_matches[TALK_RATE == AUD_RATE ? 1 : -1];
+
+static float tk_cap[TK_CAP] __attribute__((section(".noinit")));
+static int16_t tk_play[TK_PLAY] __attribute__((section(".noinit")));
+static uint64_t tk_ftime[4096]; /* when each frame became available (ticks), by frame & 4095 */
+static long tk_cap_w, tk_play_w, tk_play_r;
+static const float *tk_file;
+static long tk_file_n, tk_file_pos, tk_file_base;
+static uint64_t tk_file_t0;
+static int tk_rx_on, tk_rx_busy, talk_on;
+static uint64_t mic_addr;
+static long mic_n;
+
+static uint64_t ms_since_entry(uint64_t t) { return us(t_entry, t) / 1000u; }
+
+/* new samples from the capture source into the ring */
+static void tk_capture(void) {
+    if (tk_file) {
+        const long target = tk_file_base + (long)((ticks() - tk_file_t0) * (uint64_t)TALK_RATE / freq);
+        while (tk_file_pos < target) {
+            tk_cap[tk_cap_w++ & (TK_CAP - 1)] = tk_file_pos < tk_file_n ? tk_file[tk_file_pos] : 0.0f;
+            tk_file_pos++;
+        }
+        return;
+    }
+    if (!tk_rx_on) return;
+    while (*(volatile uint16_t *)&snd_rx.used.idx != snd_rx.last_used) {
+        const int slot = vq_wait(&snd_rx) / 3;
+        const uint32_t bytes = vq_len >= 8 ? vq_len - 8 : 0;
+        for (uint32_t i = 0; i < bytes / 2; i++) tk_cap[tk_cap_w++ & (TK_CAP - 1)] = (float)rx_buf[slot][i] / 32768.0f;
+        rx_push(slot);
+    }
+}
+
+static void tk_listen_start(void) {
+    if (tk_file) {
+        tk_file_t0 = ticks();
+        tk_file_base = tk_file_pos;
+    } else if (rx_stream >= 0 && snd_start(rx_stream, 3) == 0) {
+        for (tk_rx_busy = 0; tk_rx_busy < SND_INFLIGHT; tk_rx_busy++) rx_push(tk_rx_busy);
+        tk_rx_on = 1;
+    }
+}
+
+/* pause the capture: the file is rewound to what the detector took (cap_r) */
+static void tk_listen_stop(long cap_r) {
+    if (tk_file) {
+        tk_file_pos -= tk_cap_w - cap_r;
+        tk_cap_w = cap_r;
+    } else if (tk_rx_on) {
+        snd_req[0] = 0x0105; /* STOP: the device gives the queued periods back */
+        snd_req[1] = (uint32_t)rx_stream;
+        snd_control(2, 1);
+        snd_req[0] = 0x0103; /* RELEASE */
+        snd_control(2, 1);
+        while (*(volatile uint16_t *)&snd_rx.used.idx != snd_rx.last_used) vq_wait(&snd_rx);
+        tk_rx_on = 0;
+        tk_cap_w = cap_r;
+    }
+}
+
+/* playback: finished periods back, then queue what the ring holds; a period is sent
+ * full, or partial when flush is set or the device has nothing left */
+static int tk_starved; /* the device ran dry while an answer was playing */
+static void tk_pump(int flush) {
+    while (snd_busy > 0 && *(volatile uint16_t *)&snd_tx.used.idx != snd_tx.last_used) {
+        vq_wait(&snd_tx);
+        snd_busy--;
+    }
+    while (snd_busy < SND_INFLIGHT) {
+        const long have = tk_play_w - tk_play_r;
+        if (have <= 0 || (have < SND_PERIOD && !flush && snd_busy > 0)) break;
+        const int k = have < SND_PERIOD ? (int)have : SND_PERIOD;
+        for (int i = 0; i < k; i++) snd_buf[snd_cur][i] = tk_play[(tk_play_r + i) & (TK_PLAY - 1)];
+        tk_play_r += k;
+        snd_fill = k;
+        snd_xfer[snd_cur] = (uint32_t)snd_stream;
+        const void *b[3] = {&snd_xfer[snd_cur], snd_buf[snd_cur], snd_status[snd_cur]};
+        const uint32_t l[3] = {4, (uint32_t)k * 2u, 8};
+        vq_push(&snd_tx, 2, snd_cur * 3, b, l, 3, 1);
+        audio_played = 1;
+        snd_busy++;
+        snd_cur = (snd_cur + 1) % SND_INFLIGHT;
+        snd_fill = 0;
+    }
+}
+
+static void tk_play_pcm(const float *pcm, int n) {
+    for (int i = 0; i < n; i++) {
+        while (tk_play_w - tk_play_r >= TK_PLAY) tk_pump(0);
+        float x = pcm[i] * 32767.0f; /* the hosted WAV writer's rounding */
+        x = x > 32767.0f ? 32767.0f : (x < -32768.0f ? -32768.0f : x);
+        tk_play[tk_play_w++ & (TK_PLAY - 1)] = (int16_t)(x < 0.0f ? x - 0.5f : x + 0.5f);
+    }
+}
+
+static void put_json_str(const char *s) {
+    putc_('"');
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\') putc_('\\');
+        if ((unsigned char)*s >= 0x20) putc_(*s);
+    }
+    putc_('"');
+}
+
+/* the turn's prompt as the hosted talk.c builds it */
+static int tk_prompt(const char *q, int *n, int n_end) {
+    *n = 0;
+    if (conv && (add(M_ROLE_USER, 0, n) || add(-1, q, n) || add(M_ROLE_END, 0, n) || add(M_ROLE_ASSISTANT, 0, n) || ctx.pos + *n + n_end + 16 > M_CTX)) {
+        conv = 0;
+        *n = 0;
+    }
+    if (!conv) {
+        *n = 0;
+        if (add(M_ROLE_SYSTEM, 0, n) || add(-1, TALK_SYSTEM, n) || add(M_ROLE_END, 0, n) || add(M_ROLE_USER, 0, n) || add(-1, q, n) ||
+            add(M_ROLE_END, 0, n) || add(M_ROLE_ASSISTANT, 0, n))
+            return -1;
+        m_init(&ctx);
+    }
+    return 0;
+}
+
+static void talk(void) {
+    static float x[TALK_FRAME], pcm[SAY_MAX_PCM];
+    static char heard[1024], buf[4096], piece[256];
+    static char cq[64][512];
+    static int32_t end_ids[16];
+    const m_sample_cfg greedy = {0.0f, 1, 1.0f};
+    vad_t v;
+    long cap_r = 0, spec_a = -1, spec_b = -1;
+    int turn = 0, dropped = 0, spec_len = -1;
+    const int n_end = m_chat_prefix(M_ROLE_END, end_ids, 16);
+    if (mic_n > 0) {
+        const uint64_t a = mic_addr, end = mic_addr + (uint64_t)mic_n * 4;
+        if ((a & 3) || a < mem_base || end > mem_base + mem_size || (a < (uint64_t)(uintptr_t)__image_end && end > (uint64_t)(uintptr_t)__image_start)) {
+            puts_("micfile=: the samples must be in RAM, outside the image, 4 byte aligned\n");
+            return;
+        }
+        tk_file = (const float *)(uintptr_t)a;
+        tk_file_n = mic_n;
+    } else if (rx_stream < 0) {
+        puts_("talk=1: no audio input (virtio-sound streams=2, or micfile=ADDR,N)\n");
+        return;
+    }
+    if (!audio_ok || n_end < 0) {
+        puts_("talk=1: no audio output\n");
+        return;
+    }
+    puts_("talk: speech recognizer, chat, voice ready; listening after ");
+    put_milli(us(t_entry, ticks()));
+    puts_(" ms\n");
+    vad_init(&v, AUD_MAX);
+    tk_listen_start();
+    for (;;) {
+        tk_capture();
+        if (tk_cap_w - cap_r < TALK_FRAME) {
+            if (tk_file && tk_file_pos >= tk_file_n + (long)(VAD_HANG + 2) * TALK_FRAME && !v.in_turn) break; /* input done */
+            continue;
+        }
+        for (int i = 0; i < TALK_FRAME; i++) x[i] = tk_cap[(cap_r + i) & (TK_CAP - 1)];
+        cap_r += TALK_FRAME;
+        const long f0 = cap_r / TALK_FRAME - 1 - v.frame;
+        tk_ftime[(cap_r / TALK_FRAME - 1) & 4095] = ticks();
+        const int ev = vad_push(&v, x);
+        const long a = (v.start + f0) * TALK_FRAME, b = (v.last + f0 + 1 + VAD_TAIL) * TALK_FRAME;
+        if (ev == VAD_SPEC || (ev == VAD_END && (spec_a != a || spec_b != b))) {
+            if (ev == VAD_END && spec_b >= 0) dropped++;
+            for (long i = a; i < b; i++) hear_pcm[i - a] = tk_cap[i & (TK_CAP - 1)];
+            spec_len = listen_text(hear_pcm, (int)(b - a), heard, (int)sizeof heard);
+            spec_a = a;
+            spec_b = b;
+        }
+        if (ev != VAD_END) continue;
+        /* the turn is over */
+        const uint64_t t_vad = tk_ftime[(v.last + f0) & 4095], t_heard = ticks();
+        tk_listen_stop(cap_r);
+        turn++;
+        const int32_t *g;
+        const int ng = listen_ids(&g);
+        const int hl = spec_len;
+        spec_a = spec_b = -1;
+        if (hl <= 0) {
+            puts_("talk: [nothing heard]\n");
+            vad_reset(&v);
+            tk_listen_start();
+            continue;
+        }
+        puts_("\x1b[1;36m>\x1b[0m ");
+        puts_(heard);
+        puts_("\n");
+        /* the answer: chat tokens, clauses, TTS steps, device feeding */
+        int n = 0, nb = 0, n_out = 0, qh = 0, qt = 0, chat_done = 0, tts_on = 0, say_done = 0;
+        uint32_t rng = 1, crc = 0;
+        uint64_t t_first = 0, t_clause = 0;
+        int dry = 0;
+        tk_starved = 0;
+        if (tk_prompt(heard, &n, n_end) != 0 || m_eval(&ctx, ids, n, logits) != 0) {
+            puts_("talk: question too long\n");
+            vad_reset(&v);
+            tk_listen_start();
+            continue;
+        }
+        const long play0 = tk_play_w;
+        for (;;) {
+            tk_pump(chat_done && qh == qt && !tts_on);
+            if (t_first == 0 && tk_play_r > play0) t_first = ticks();
+            { /* the device ran dry before the answer's end: a gap */
+                const int now_dry = t_first && snd_busy == 0 && tk_play_w == tk_play_r && !(chat_done && qh == qt && !tts_on);
+                tk_starved += now_dry && !dry;
+                dry = now_dry;
+            }
+            const long ahead = tk_play_w - tk_play_r + (long)snd_busy * SND_PERIOD;
+            if (!tts_on && qh < qt) {
+                say_done = say_begin(cq[qh++ % 64]) != 0;
+                tts_on = !say_done;
+            } else if (tts_on && (chat_done || ahead < TK_AHEAD)) {
+                const int k = say_step(pcm, SAY_MAX_PCM, &say_done);
+                if (k > 0) tk_play_pcm(pcm, k);
+                if (k < 0 || say_done) tts_on = 0;
+            } else if (!chat_done) {
+                const int32_t tok = m_sample(logits, &greedy, &rng);
+                if (hash_mode) crc = crc32_update(crc, (const unsigned char *)logits, sizeof logits);
+                ids[n + n_out++] = tok;
+                if (tok == M_TOK_EOS || tok == M_TOK_EOT || n_out >= TALK_MAX_GEN || n + n_out >= M_CTX) {
+                    chat_done = 1;
+                } else {
+                    const int k = m_detokenize(tok, piece, (int)sizeof piece);
+                    if (k > 0) {
+                        putn(piece, k);
+                        for (int j = 0; j < k && nb + 1 < (int)sizeof buf; j++) buf[nb++] = piece[j];
+                    }
+                    if (ctx.pos + 1 + n_end > M_CTX || m_eval(&ctx, &tok, 1, logits) != 0) chat_done = 1;
+                }
+                int c;
+                while ((c = clause_end(buf, nb)) > 0 || (chat_done && nb > 0 && (c = nb))) {
+                    if (qt - qh < 64 && clause_clean(buf, c, cq[qt % 64], 512)) {
+                        if (!t_clause) t_clause = ticks();
+                        qt++;
+                    }
+                    for (int j = c; j < nb; j++) buf[j - c] = buf[j];
+                    nb -= c;
+                }
+                if (chat_done) conv = ctx.pos + n_end <= M_CTX && m_eval(&ctx, end_ids, n_end, logits) == 0;
+            } else if (qh == qt && !tts_on) {
+                if (tk_play_w == tk_play_r && snd_busy == 0) break; /* all played */
+            }
+        }
+        const uint64_t t_done = ticks();
+        puts_("\n{\"turn\": ");
+        put_u64((uint64_t)turn);
+        puts_(", \"seg\": [");
+        put_u64((uint64_t)a);
+        puts_(", ");
+        put_u64((uint64_t)b);
+        puts_("], \"heard\": ");
+        put_json_str(heard);
+        puts_(", \"heard_ids\": [");
+        for (int i = 0; i < ng; i++) {
+            if (i) puts_(", ");
+            put_u64((uint64_t)g[i]);
+        }
+        puts_("], \"ids\": [");
+        for (int i = 0; i < n_out; i++) {
+            if (i) puts_(", ");
+            put_u64((uint64_t)ids[n + i]);
+        }
+        puts_("], \"clauses\": [");
+        for (int i = 0; i < qt; i++) {
+            if (i) puts_(", ");
+            put_json_str(cq[i % 64]);
+        }
+        puts_("], \"logits_crc32\": \"");
+        put_hex32(crc);
+        puts_("\", \"vad_end_ms\": ");
+        put_u64(ms_since_entry(t_vad));
+        puts_(", \"heard_ms\": ");
+        put_u64(ms_since_entry(t_heard));
+        puts_(", \"first_clause_ms\": ");
+        put_u64(ms_since_entry(t_clause));
+        puts_(", \"first_audio_ms\": ");
+        put_u64(ms_since_entry(t_first));
+        puts_(", \"done_ms\": ");
+        put_u64(ms_since_entry(t_done));
+        puts_(", \"latency_ms\": ");
+        put_u64(t_first > t_vad ? us(t_vad, t_first) / 1000u : 0);
+        puts_(", \"samples\": ");
+        put_u64((uint64_t)(tk_play_w - play0));
+        puts_(", \"dropped\": ");
+        put_u64((uint64_t)dropped);
+        puts_(", \"starved\": ");
+        put_u64((uint64_t)tk_starved);
+        puts_("}\n");
+        dropped = 0;
+        { /* deaf time, then listen again from here */
+            const uint64_t until = ticks() + freq * TALK_DEAF_MS / 1000u;
+            while (ticks() < until) {
+            }
+        }
+        vad_reset(&v);
+        tk_listen_start();
+    }
+    puts_("talk: input done\n");
+}
+#endif
+
 static int parse_int(const char *s) {
     int v = 0;
     while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
@@ -1311,6 +1635,14 @@ static const char *parse_bootargs(void) {
             audio_n = *e == ',' ? parse_int(e + 1) : 0;
         }
         if (prefix(s, "listen=")) listen_s = parse_int(s + 7);
+#endif
+#if defined(M_SAY_SUB) && defined(M_LISTEN_SUB)
+        if (prefix(s, "talk=1")) talk_on = 1;
+        if (prefix(s, "micfile=")) {
+            const char *e;
+            mic_addr = parse_hex(s + 8, &e);
+            mic_n = *e == ',' ? parse_int(e + 1) : 0;
+        }
 #endif
         while (*s && *s != ' ') s++;
     }
@@ -1426,6 +1758,15 @@ static void run_main(void) {
 #endif
 #ifdef AUD_RATE
     if (snd_dev_init() == 0) rx_stream = snd_find(1, 3);
+#if defined(M_SAY_SUB) && defined(M_LISTEN_SUB)
+    if (mic_n > 0) {
+        puts_("audio in: micfile, ");
+        put_u64((uint64_t)mic_n);
+        puts_(" samples at 0x");
+        put_hex64(mic_addr);
+        puts_("\n");
+    } else
+#endif
     puts_(rx_stream >= 0 ? "audio in: virtio-sound, /listen [seconds] to speak\n" : "audio in: none (no virtio-sound input stream)\n");
     if (audio_n > 0) {
         const uint64_t a = audio_addr, end = audio_addr + (uint64_t)audio_n * 4;
@@ -1436,6 +1777,17 @@ static void run_main(void) {
         }
     }
     if (listen_s > 0) hear_listen(listen_s);
+#if defined(M_SAY_SUB) && defined(M_LISTEN_SUB)
+    if (talk_on) {
+        talk();
+        if (shutdown_after) {
+            for (uint64_t t = ticks() + freq / 2; ticks() < t;) { /* the last periods play */
+            }
+            psci_system_off();
+            puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+        }
+    }
+#endif
     if ((audio_n > 0 || listen_s > 0) && shutdown_after) {
         psci_system_off();
         puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
