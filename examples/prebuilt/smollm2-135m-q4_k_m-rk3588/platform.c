@@ -13,6 +13,9 @@
  *                  that the boot loader put at ADDR (hex; QEMU -device
  *                  loader,file=..,addr=..,force-raw=on); a voice agent answers the transcript
  *   listen=S       (speech recognizer, voice agent) the same, recorded from virtio-sound
+ *   bb=ADDR        the blackboard shared with other images and the host (bb.h): ADDR
+ *                  starts a memory node of its own; bbping=AREA[,N] posts N events as
+ *                  that area and prints the others' (a test of the sharing)
  *   talk=1         (voice agent) realtime voice chat: listen, answer, speak, repeat;
  *                  micfile=ADDR,N takes the microphone from N float32 16 kHz samples in RAM
  *   drive=ADDR     (decision models) drive the simulator on the console (drive.c,
@@ -44,6 +47,7 @@
 #include <stdint.h>
 
 #include "model.h"
+#include "bb.h" /* the blackboard shared with other programs (bb=ADDR) */
 #ifdef M_SAY_SUB
 #include "say.h" /* the TTS model linked next to this one (chat + voice) */
 #endif
@@ -199,6 +203,10 @@ static char bootargs[1024];
 volatile uint64_t m_spin_core, m_spin_ack;
 static int psci_smc, has_psci;
 static uint64_t mem_base, mem_size, initrd_start, initrd_end;
+#define MAX_MEMREG 8
+static uint64_t memreg_base[MAX_MEMREG], memreg_size[MAX_MEMREG]; /* the device tree's memory nodes */
+static int n_memreg;
+static uint64_t bb_lo, bb_hi; /* the blackboard (bb=ADDR): a memory node of its own, shared with others */
 #define MAX_CPUS 16
 static uint64_t cpu_mpidr[MAX_CPUS]; /* reg of /cpus/cpu@*, device tree order */
 /* enable-method "spin-table": the address the firmware's parked core polls (Raspberry
@@ -230,7 +238,7 @@ static int fdt_scan(const unsigned char *fdt) {
             in_chosen = depth == 2 && streq(name, "chosen");
             in_psci = depth == 2 && prefix(name, "psci");
             if (in_psci) has_psci = 1;
-            in_mem = depth == 2 && (streq(name, "memory") || prefix(name, "memory@")) && !mem_size;
+            in_mem = depth == 2 && (streq(name, "memory") || prefix(name, "memory@"));
             in_virtio = depth == 2 && prefix(name, "virtio_mmio@");
             if (depth == 2) in_cpus = streq(name, "cpus");
             if (depth == 3) {
@@ -270,13 +278,22 @@ static int fdt_scan(const unsigned char *fdt) {
             if (in_cpu && depth == 3 && streq(name, "enable-method")) cur_spin = streq((const char *)val, "spin-table");
             if (in_cpu && depth == 3 && streq(name, "cpu-release-addr")) cur_release = cells(val, len == 8 ? 2 : 1);
             if (in_virtio && streq(name, "reg") && len >= 4 * ac && n_virtio < MAX_VIRTIO) virtio_base[n_virtio++] = cells(val, ac);
-            if (in_mem && streq(name, "reg") && len >= 4 * (ac + sc)) {
-                mem_base = cells(val, ac);
-                mem_size = cells(val + 4 * ac, sc);
+            if (in_mem && streq(name, "reg") && len >= 4 * (ac + sc) && n_memreg < MAX_MEMREG) {
+                memreg_base[n_memreg] = cells(val, ac);
+                memreg_size[n_memreg++] = cells(val + 4 * ac, sc);
             }
         } else if (tok == 4) { /* nop */
         } else {
-            return tok == 9 ? 0 : -1;
+            if (tok != 9) return -1;
+            /* RAM is the memory node that holds this image (others may be shared memory) */
+            for (int i = 0; i < n_memreg; i++) {
+                const uint64_t b = memreg_base[i], e = b + memreg_size[i];
+                if (!mem_size || ((uint64_t)(uintptr_t)__image_start >= b && (uint64_t)(uintptr_t)__image_start < e)) {
+                    mem_base = b;
+                    mem_size = memreg_size[i];
+                }
+            }
+            return 0;
         }
     }
 }
@@ -327,16 +344,18 @@ static int read_only(uint64_t pa, uint64_t lo, uint64_t hi) { return lo < hi && 
 static int mmu_on(void) {
     const uint64_t ram_lo = mem_base & ~(GIB - 1);
     const uint64_t ram_hi = (mem_base + mem_size) & ~(MIB2 - 1);
+    const uint64_t map_hi = bb_hi > ram_hi ? bb_hi : ram_hi; /* the blackboard lies above RAM */
     const uint64_t code_end = ((uint64_t)(uintptr_t)__weights_start + MIB2 - 1) & ~(MIB2 - 1);
     const uint64_t w_lo = (uint64_t)(uintptr_t)__weights_start, w_hi = ((uint64_t)(uintptr_t)__weights_end + MIB2 - 1) & ~(MIB2 - 1);
     uint64_t pa;
     unsigned i, used = 0;
-    if ((ram_hi - ram_lo + GIB - 1) / GIB > PT_L2_TABLES || (ram_hi + GIB - 1) / GIB > 512) return -1;
+    if (bb_hi && bb_lo < ram_hi) return -1;
+    if ((map_hi - ram_lo + GIB - 1) / GIB > PT_L2_TABLES || (map_hi + GIB - 1) / GIB > 512) return -1;
     /* devices: everything below the end of RAM that is not RAM, and the GiB of the
      * console (a Raspberry Pi 4's peripherals sit at 0xfe000000, above its first bank) */
     for (i = 0; i < 512; i++) {
         pa = (uint64_t)i * GIB;
-        if (pa >= ram_lo && pa < ram_hi) {
+        if (pa >= ram_lo && pa < map_hi) {
             pt_l1[i] = (uint64_t)(uintptr_t)pt_l2[used] | PT_TABLE;
             used++;
         } else if (pa < ram_hi || pa == ((uint64_t)M_UART_BASE & ~(GIB - 1))) {
@@ -351,6 +370,10 @@ static int mmu_on(void) {
     for (i = 0; i < used * 512; i++) {
         uint64_t a; /* attributes of this 2 MiB of RAM */
         pa = ram_lo + (uint64_t)i * MIB2;
+        if (pa >= bb_lo && pa < bb_hi) { /* shared with other VMs and the host: plain data */
+            pt_l2[i / 512][i % 512] = pa | PT_AF | PT_SH_INNER | PT_ATTR_MEM | PT_PXN | PT_UXN | PT_VALID;
+            continue;
+        }
         if (pa < mem_base || pa >= ram_hi) {
             /* not RAM, in a GiB that has RAM: devices (RK3588's UART sits in the hole
              * below 4 GiB, a Raspberry Pi's peripherals right above its RAM) */
@@ -1100,17 +1123,6 @@ static void hear_listen(int s) {
     transcribe(hear_pcm, got);
 }
 
-static uint64_t parse_hex(const char *s, const char **end) {
-    uint64_t v = 0;
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
-    for (;; s++) {
-        const int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
-        if (d < 0) break;
-        v = v * 16 + (uint64_t)d;
-    }
-    *end = s;
-    return v;
-}
 #endif
 
 static void answer(const char *question, int cont) {
@@ -1590,6 +1602,103 @@ static void talk(void) {
 }
 #endif
 
+static uint64_t parse_hex(const char *s, const char **end) {
+    uint64_t v = 0;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    for (;; s++) {
+        const int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+        if (d < 0) break;
+        v = v * 16 + (uint64_t)d;
+    }
+    *end = s;
+    return v;
+}
+
+/* ---- the blackboard (bb=ADDR): memory shared with other images and the host ---- */
+static uint64_t bb_addr;
+static int bbping_area = -1, bbping_n = 50;
+static bb *board;
+static const char *const area_name[BB_AREAS] = {"speech", "cortex", "vision", "motor", "body"};
+
+/* bb=ADDR: in a device tree memory node that is not RAM, 2 MiB aligned; mapped to its end */
+static int bb_setup(void) {
+    for (int i = 0; i < n_memreg; i++) {
+        const uint64_t b = memreg_base[i], e = b + memreg_size[i];
+        if (b == mem_base || bb_addr < b || bb_addr >= e) continue;
+        if ((bb_addr & (MIB2 - 1)) || ((e - bb_addr) & ~(MIB2 - 1)) < sizeof(bb)) break;
+        bb_lo = bb_addr;
+        bb_hi = bb_addr + ((e - bb_addr) & ~(MIB2 - 1));
+        return 0;
+    }
+    puts_("bb=: the address must start a 2 MiB aligned part, at least ");
+    put_u64(sizeof(bb));
+    puts_(" bytes, of a memory node that is not this image's RAM\n");
+    return -1;
+}
+
+static void put_area(int a) { puts_(a >= 0 && a < BB_AREAS ? area_name[a] : "?"); }
+
+/* bbping=AREA[,N]: post N events as AREA, 10 a second, and print the other areas' events
+ * until each has posted N or 5 s pass after ours; then the counts read and lost per area */
+static void bb_ping(void) {
+    static char t[64];
+    uint64_t cur[BB_AREAS] = {0}, lost[BB_AREAS] = {0}, got[BB_AREAS] = {0}, bad = 0;
+    bb_event e;
+    const uint64_t t0 = ticks();
+    uint64_t next = t0, end = 0;
+    int k = 0;
+    puts_("bb: ping as ");
+    put_area(bbping_area);
+    puts_(", boot ");
+    put_u64(board->boot);
+    puts_("\n");
+    for (;;) {
+        const uint64_t now = ticks();
+        if (k < bbping_n && now >= next) {
+            int n = 0;
+            const char *p = "ping ";
+            while (*p) t[n++] = *p++;
+            uint64_t v = (uint64_t)k + 1, d = 1;
+            while (d * 10 <= v) d *= 10;
+            for (; d; d /= 10) t[n++] = (char)('0' + v / d % 10);
+            bb_emit(board, bbping_area, BB_EV_NOTE, t, (uint32_t)n, us(t_entry, now));
+            k++;
+            next += freq / 10;
+            if (k == bbping_n) end = now + 5 * freq;
+        }
+        int done = k == bbping_n;
+        for (int a = 0; a < BB_AREAS; a++) {
+            if (a == bbping_area) continue;
+            while (bb_next(board, a, &cur[a], &e, &lost[a])) {
+                got[a]++;
+                bad += e.id != cur[a];
+                if (e.id == 1 || e.id % 10 == 0) {
+                    puts_("bb: ");
+                    put_area(a);
+                    puts_(" #");
+                    put_u64(e.id);
+                    puts_(": ");
+                    putn(e.text, (int)e.len);
+                    puts_("\n");
+                }
+            }
+            done &= cur[a] >= (uint64_t)bbping_n || __atomic_load_n(&board->ring[a].head, __ATOMIC_ACQUIRE) == 0;
+        }
+        if (k == bbping_n && (done || now >= end)) break;
+    }
+    puts_("bb: done");
+    for (int a = 0; a < BB_AREAS; a++) {
+        if (a == bbping_area || (!got[a] && !lost[a])) continue;
+        puts_(", ");
+        put_area(a);
+        puts_(" read ");
+        put_u64(got[a]);
+        puts_(" lost ");
+        put_u64(lost[a]);
+    }
+    puts_(bad ? ", OUT OF ORDER\n" : "\n");
+}
+
 static int parse_int(const char *s) {
     int v = 0;
     while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
@@ -1614,6 +1723,15 @@ static const char *parse_bootargs(void) {
         if (prefix(s, "max_tokens=")) max_tokens = parse_int(s + 11);
         if (prefix(s, "shutdown=1")) shutdown_after = 1;
         if (prefix(s, "hash=1")) hash_mode = 1;
+        if (prefix(s, "bb=")) {
+            const char *e;
+            bb_addr = parse_hex(s + 3, &e);
+        }
+        if (prefix(s, "bbping=")) {
+            bbping_area = parse_int(s + 7);
+            for (const char *q = s + 7; *q && *q != ' '; q++)
+                if (*q == ',') bbping_n = parse_int(q + 1);
+        }
 #ifdef M_DECIDE
         if (prefix(s, "drive=")) {
             const char *h = s + 6;
@@ -1694,6 +1812,10 @@ void m_platform_main(const unsigned char *dtb, uint64_t entry_ticks) {
         halt("ggufc: image does not fit in RAM\n");
         return;
     }
+    if (bb_addr && bb_setup() != 0) {
+        halt("");
+        return;
+    }
     if (mmu_on() != 0) {
         halt("ggufc: RAM layout not supported\n");
         return;
@@ -1751,6 +1873,28 @@ static void run_main(void) {
 #else
     puts_(" core\n");
 #endif
+    if (bb_lo) {
+        board = (bb *)(uintptr_t)bb_lo;
+        if (bb_check(board, bb_hi - bb_lo) != 0) {
+            puts_("bb: no blackboard of this layout at 0x");
+            put_hex64(bb_lo);
+            puts_(" (the program that shares it initializes it first)\n");
+            board = 0;
+        } else {
+            puts_("bb: blackboard at 0x");
+            put_hex64(bb_lo);
+            puts_(", ");
+            put_u64((uint64_t)sizeof(bb));
+            puts_(" bytes\n");
+        }
+    }
+    if (board && bbping_area >= 0 && bbping_area < BB_AREAS) {
+        bb_ping();
+        if (shutdown_after) {
+            psci_system_off();
+            puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+        }
+    }
 #ifdef M_SAY_SUB
     audio_ok = snd_init() == 0;
     puts_(audio_ok ? "audio: virtio-sound, " : "audio: none (no virtio-sound device)\n");

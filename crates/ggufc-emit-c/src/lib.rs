@@ -17,6 +17,7 @@ const MAIN_C: &str = include_str!("../../../runtime/lib/main.c");
 const WEIGHTS_S: &str = include_str!("../../../runtime/lib/weights.S");
 const RT_C: &str = include_str!("../../../runtime/platform/rt.c");
 const RT_H: &str = include_str!("../../../runtime/platform/rt.h");
+const BB_H: &str = include_str!("../../../runtime/platform/bb.h");
 const TOKENIZER_C: &str = include_str!("../../../runtime/tokenizer/bpe.c");
 const UNICODE_FLAGS_H: &str = include_str!("../../../runtime/tokenizer/unicode_flags.h");
 const VOICE_H: &str = include_str!("../../../runtime/voice/voice.h");
@@ -193,7 +194,7 @@ $(I)/rt.o: rt.c rt.h
 	@mkdir -p $(I)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -fno-stack-protector -fno-stack-check -c rt.c -o $@
 
-$(I)/platform.o: platform.c $(SRC){vh}
+$(I)/platform.o: platform.c bb.h $(SRC){vh}
 	@mkdir -p $(I)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -mstrict-align -fno-stack-protector $(IMAGE_DEFS) {uart}{vflags} -c platform.c -o $@
 
@@ -223,7 +224,7 @@ $(J)/model.o: $(SRC)
 	@mkdir -p $(J)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -DM_FREESTANDING -fno-math-errno -fno-stack-protector -fno-stack-check -c model.c -o $@
 
-$(J)/platform.o: platform.c $(SRC)
+$(J)/platform.o: platform.c bb.h $(SRC)
 	@mkdir -p $(J)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -ffreestanding -mstrict-align -fno-stack-protector {uart} -c platform.c -o $@
 
@@ -1089,6 +1090,7 @@ clean:
     }
     if let Some(img) = &info.image {
         files.push(File { name: "platform.c", text: IMAGE_PLATFORM_C.to_owned() });
+        files.push(File { name: "bb.h", text: BB_H.to_owned() });
         files.push(File { name: "boot_aarch64.S", text: IMAGE_BOOT_S.to_owned() });
         files.push(File { name: "image.ld", text: IMAGE_LD.to_owned() });
         files.push(File { name: "boot.cmd", text: boot_cmd(img, &banner) });
@@ -1125,7 +1127,7 @@ mod tests {
         assert!(v.contains("-DM_SAY_SUB -Ivoice") && v.contains("voice/$(I)/say.o") && !m.contains("M_SAY_SUB"), "{v}");
         // voice agent: the TTS and the recognizer both linked in, each built by its own Makefile
         let a = image_make(&i, 4, &[], &[("voice", "say", "M_SAY_SUB"), ("hear", "listen", "M_LISTEN_SUB")]);
-        for want in ["-DM_SAY_SUB -Ivoice -DM_LISTEN_SUB -Ihear", "voice/$(I)/say.o", "hear/$(I)/listen.o hear/$(I)/weights.o", "$(MAKE) -C hear $(I)/model.o $(I)/listen.o $(I)/weights.o", "platform.c $(SRC) voice/say.h hear/listen.h"] {
+        for want in ["-DM_SAY_SUB -Ivoice -DM_LISTEN_SUB -Ihear", "voice/$(I)/say.o", "hear/$(I)/listen.o hear/$(I)/weights.o", "$(MAKE) -C hear $(I)/model.o $(I)/listen.o $(I)/weights.o", "platform.c bb.h $(SRC) voice/say.h hear/listen.h"] {
             assert!(a.contains(want), "missing {want}: {a}");
         }
         // a recognizer project builds its listen.o for the program that links it

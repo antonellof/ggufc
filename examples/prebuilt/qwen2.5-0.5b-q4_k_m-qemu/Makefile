@@ -100,7 +100,7 @@ $(I)/rt.o: rt.c rt.h
 	@mkdir -p $(I)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -fno-stack-protector -fno-stack-check -c rt.c -o $@
 
-$(I)/platform.o: platform.c $(SRC)
+$(I)/platform.o: platform.c bb.h $(SRC)
 	@mkdir -p $(I)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) -ffreestanding -mstrict-align -fno-stack-protector $(IMAGE_DEFS) -DM_UART_BASE=0x9000000ul -c platform.c -o $@
 
@@ -130,7 +130,7 @@ $(J)/model.o: $(SRC)
 	@mkdir -p $(J)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -DM_FREESTANDING -fno-math-errno -fno-stack-protector -fno-stack-check -c model.c -o $@
 
-$(J)/platform.o: platform.c $(SRC)
+$(J)/platform.o: platform.c bb.h $(SRC)
 	@mkdir -p $(J)
 	$(IMAGE_CC) $(STRICT) $(CFLAGS) $(IMAGE_FLAGS) $(EXT) -ffreestanding -mstrict-align -fno-stack-protector -DM_UART_BASE=0x9000000ul -c platform.c -o $@
 
