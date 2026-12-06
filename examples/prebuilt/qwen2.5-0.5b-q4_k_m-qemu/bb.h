@@ -33,9 +33,9 @@ enum {
     BB_INTENT,     /* cortex: what the body should do, as text ("go to the ball") */
     BB_SCENE,      /* vision: facts about the last frame, one per line */
     BB_GAZE,       /* vision: where to look */
-    BB_MOTION,     /* motor: the command the body executes */
-    BB_POSE,       /* body: pose, speed, battery */
-    BB_TEXT_SLOTS, /* slots above hold text */
+    BB_MOTION,     /* motor: joint targets the body executes (bb_motion) */
+    BB_POSE,       /* body: its state (bb_pose) */
+    BB_TEXT_SLOTS, /* slots above hold up to BB_TEXT bytes: text, or the structs below */
     BB_FRAME = BB_TEXT_SLOTS, /* body: the camera frame, RGB */
     BB_SLOTS
 };
@@ -49,6 +49,33 @@ enum {
 
 /* event kinds */
 enum { BB_EV_NOTE, BB_EV_HEARD, BB_EV_SAID, BB_EV_SAW, BB_EV_DID, BB_EV_MEMORY, BB_EV_KINDS };
+
+/* Binary values of two slots, between the motor area and the body. A quadruped with 12
+ * joints, leg order front left, front right, rear left, rear right, and in each leg hip
+ * (abduction), thigh, calf; angles in radians, as the robot's own low-level interface. */
+#define BB_JOINTS 12
+
+typedef struct { /* BB_POSE, written by the body every control step */
+    uint64_t step;           /* control steps since the body started */
+    double t;                /* simulated or measured seconds */
+    float pos[3];            /* base position, m (world frame) */
+    float quat[4];           /* base orientation w, x, y, z */
+    float vel[3];            /* base linear velocity, m/s (world frame) */
+    float gyro[3];           /* base angular velocity, rad/s (body frame) */
+    float q[BB_JOINTS];      /* joint angles */
+    float dq[BB_JOINTS];     /* joint velocities */
+    float contact[4];        /* foot contact force, N */
+    uint32_t fallen;         /* the base is on the ground */
+    uint32_t pad;
+} bb_pose;
+
+typedef struct { /* BB_MOTION, written by the motor area */
+    uint64_t for_step;       /* the pose step it answers (a lockstep body waits for it) */
+    float q[BB_JOINTS];      /* joint targets */
+    float kp[BB_JOINTS];     /* stiffness, N m / rad */
+    float kd[BB_JOINTS];     /* damping, N m s / rad */
+    float tau[BB_JOINTS];    /* feed-forward torque, N m */
+} bb_motion;
 
 typedef struct {
     uint32_t seq;  /* odd while being written */
@@ -85,6 +112,7 @@ typedef struct {
 } bb;
 
 typedef char bb_event_is_8_byte_sized[sizeof(bb_event) % 8 == 0 ? 1 : -1];
+typedef char bb_motion_fits[sizeof(bb_motion) <= BB_TEXT && sizeof(bb_pose) <= BB_TEXT ? 1 : -1];
 typedef char bb_ring_is_power_of_two[(BB_RING & (BB_RING - 1)) == 0 ? 1 : -1];
 
 static inline void bb_copy(volatile unsigned char *d, const volatile unsigned char *s, size_t n) {
