@@ -55,7 +55,7 @@ It is not a general inference engine: it supports a short list of models, and do
 |---|---|---|
 | **Devices that boot into the model** (kiosk, industrial panel, robot, offline assistant on an Arm board) | The boot loader starts the model as the kernel: no Linux to boot or maintain, one image to update | Works in QEMU, directly and through stock U-Boot; board run pending ([video](https://youtu.be/tds7e9E7x6A)) |
 | **Voice and vision on the device** (voice assistant, camera that decides) | Speech recognition, chat, speech output and vision models compiled into one program with static memory | Works hosted and as a kernel image in QEMU: voice chat ([video](https://youtu.be/tds7e9E7x6A)), voice agent ([video](https://youtu.be/cxrSwWr6oBE)), driving ([video](https://youtu.be/2g4YEBnGS2Y)) |
-| **Robots with several models** | One model per task (hearing, thinking, seeing, moving), each its own image, sharing one memory | Shared memory works across QEMU images; the robot is in progress |
+| **Robots with several models** | One model per task (hearing, thinking, seeing, moving), each its own image, sharing one memory | Works in simulation: ears, brain and legs as three QEMU images drive a MuJoCo robot dog by voice ([video](https://youtu.be/Me2sC8PvpGU)) |
 | **Air-gapped or security-sensitive systems** | No file parser, no network stack, no heap at run time: a small attack surface to audit | Holds for every build |
 | **Certified or regulated products** | Memory sized at compile time, fixed loops, byte-identical output for the same model and target | Holds for every build |
 | **Embedding in a C program** | One `.c` file and one header, no dependencies | Works today |
@@ -70,6 +70,7 @@ Each demo runs on a development Mac, as a kernel image in QEMU with no OS in the
 
 | | What it shows | Video |
 |---|---|---|
+| **A robot dog with three brains** | Three kernel images in three VMs share one memory: the ears hear a command, the brain (Llama 3.2 1B) decides in 0.8 to 0.9 s, the legs (28 KB, no model) walk a simulated Go2 | [YouTube, 2 min](https://youtu.be/Me2sC8PvpGU) |
 | **It boots into a voice** | Speech recognizer, chat model and voice in one image: listening 13 ms after kernel entry, then a spoken conversation in real time | [YouTube, 71 s](https://youtu.be/tds7e9E7x6A) |
 | **Voice agent** | Qwen3-ASR hears a spoken question, Qwen2.5 answers, Soprano speaks | [YouTube, 39 s](https://youtu.be/cxrSwWr6oBE) |
 | **With a voice** | A chat model and a text-to-speech model in one image | [YouTube, 44 s](https://youtu.be/oD9o6qEKD7Y) |
@@ -77,7 +78,7 @@ Each demo runs on a development Mac, as a kernel image in QEMU with no OS in the
 
 [![The serial console of an arm64 kernel image booting in QEMU, then a machine eye that listens and answers by voice](docs/demo-talk.gif)](https://youtu.be/tds7e9E7x6A)
 
-More recordings (a chat on the image console, an emulated Raspberry Pi 4) and how each demo is made: [Kernel image](docs/kernel-image.md), [Speech](docs/speech.md), [Vision](docs/vision.md).
+More recordings (a chat on the image console, an emulated Raspberry Pi 4) and how each demo is made: [Kernel image](docs/kernel-image.md), [Speech](docs/speech.md), [Vision](docs/vision.md), [Robot](docs/robot.md).
 
 ## Quick start
 
@@ -151,6 +152,7 @@ Less memory, far less code and a faster start follow from the design. Per-token 
 | [The generated library](docs/library.md) | The C API, multicore workers, the terminal chat, the IR dumps |
 | [Speech](docs/speech.md) | Speech output, speech input, the voice agent, real-time voice chat |
 | [Vision and real-time decisions](docs/vision.md) | The vision tower, decision heads, the two-loop runtime, the driving simulator |
+| [A robot with several images](docs/robot.md) | Ears, brain and legs as three kernel images on one shared memory, the MuJoCo robot dog |
 | [Correctness](docs/correctness.md) | How every build is checked against llama.cpp, with all results |
 | [Performance](docs/performance.md) | Benchmarks and how they are measured |
 | [Best practices](docs/best-practices.md) | Choosing weights, sizing memory, verifying builds, multicore, measuring, real-time design |
@@ -158,8 +160,8 @@ Less memory, far less code and a faster start follow from the design. Per-token 
 
 ## Roadmap
 
-- **Done:** the compiler for llama-style models (F32, Q8_0, Q4_K_M); the kernel image in QEMU and through U-Boot; speech in, speech out and real-time voice chat; vision with decisions in simulation; prebuilt projects.
-- **Next:** booting on an RK3588 board and measuring power-on to first token against Linux + llama.cpp; a multi-model robot whose brain areas run as separate images sharing one memory.
+- **Done:** the compiler for llama-style models (F32, Q8_0, Q4_K_M); the kernel image in QEMU and through U-Boot; speech in, speech out and real-time voice chat; vision with decisions in simulation; a voice-commanded robot dog from three images sharing one memory (in simulation); prebuilt projects.
+- **Next:** booting on an RK3588 board and measuring power-on to first token against Linux + llama.cpp; an eyes image for the robot, so it finds things with its camera instead of the simulator's positions.
 - **Later:** a microcontroller that answers while the main chip boots; one microVM per agent, sharing read-only weights.
 
 ## Contributing

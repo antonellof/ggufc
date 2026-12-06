@@ -127,6 +127,10 @@ footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--m
     <h2>Demos</h2>
     <p class="sub">Every demo runs on a development Mac, most of them as a kernel image in QEMU with no Linux, no libc and no audio stack in the VM. The sound in the videos is what QEMU recorded from the image's virtio-sound device.</p>
     <figure style="margin-bottom:24px">
+      <iframe class="video" src="https://www.youtube-nocookie.com/embed/Me2sC8PvpGU" title="GGUFC: three kernel images drive a robot dog by voice" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
+      <figcaption><b>A robot dog with three brains</b>: three kernel images, each in its own QEMU VM with no OS, share one memory and nothing else. The ears (Qwen3-ASR + Soprano) hear a spoken command and speak the reply, the brain (Llama 3.2 1B) picks an action and a reply in 0.8 to 0.9 s, and the legs (a 28 KB image with no model) walk a simulated Unitree Go2 in MuJoCo. Seven commands, seven done. Simulated: the body, where the objects are, and the voice giving the commands.</figcaption>
+    </figure>
+    <figure style="margin-bottom:24px">
       <iframe class="video" src="https://www.youtube-nocookie.com/embed/2g4YEBnGS2Y" title="GGUFC real-time driving decisions demo" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
       <figcaption><b>Seeing and deciding in real time</b>: Vision-Jev 0.8B, a vision-language model, compiled to C and driving a simulated car. It answers six yes/no questions per camera frame about twice a second, while a reflex loop on its own core replies to every 20 Hz sensor tick. It runs as a kernel image in QEMU, with no OS in the VM (decisions p50 408 ms, max 480 ms). It also makes mistakes you can see: a parked car read as a person.</figcaption>
     </figure>
