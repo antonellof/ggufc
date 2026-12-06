@@ -1,0 +1,9 @@
+{
+ "gguf": "llama-3.2-1b-instruct-q8_0.gguf",
+ "cases": 2679,
+ "tokens": 66336,
+ "differ": 0,
+ "chat_conversations": 7,
+ "chat_differ": 0,
+ "pass": true
+}

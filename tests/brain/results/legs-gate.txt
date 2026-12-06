@@ -1,0 +1,7 @@
+# tests/brain/legs.sh: legs kernel image (QEMU, HVF, 1 core) vs the same legs hosted with the image's math; body lockstep, 5 intents over 40 s
+legs.img bytes: 28624
+ok   image and host identical (sha256)
+ok   no fall
+ok   reached the ball, turned, sat
+ok   image powered off when the body went down
+PASS

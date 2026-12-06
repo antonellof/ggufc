@@ -1,0 +1,5 @@
+ggufc image: 94894144 bytes model RAM, MMU on after 0.119 ms, 4 cores up after 0.357 ms
+Imagine you have a big box with lots of toys. Each toy is like a special kind of toy, and each toy is like a special kind of toy. You can put all the toys together in a big box, and then you can put all the toys together again in a big box, and then you can put
+ids: 4792 346 457 253 2066 3985 351 5890 282 9173 30 3768 10976 314 702 253 1767 1942 282 10976 28 284 971 10976 314 702 253 1767 1942 282 10976 30 1206 416 1830 511 260 9173 1592 281 253 2066 3985 28 284 965 346 416 1830 511 260 9173 1592 1163 281 253 2066 3985 28 284 965 346 416 1830
+logits_crc32: ea58a888
+{"platform": "image", "n_prompt": 39, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.062, "mmu_on_ms": 0.119, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.357, "prefill_ms": 23.596, "first_token_ms_since_entry": 24.238, "decode_tok_s": 382.334, "ram_bytes": 94894144, "stack_used_bytes": 125680, "image_bytes": 209715200}

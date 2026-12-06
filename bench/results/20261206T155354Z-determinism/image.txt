@@ -1,0 +1,9 @@
+paper-img-q8_0-c1-linked: 16 questions, 16 bit identical, 0 differ
+paper-img-q8_0-c1-initrd: 16 questions, 16 bit identical, 0 differ
+paper-img-q8_0-c4-linked: 16 questions, 16 bit identical, 0 differ
+paper-img-q8_0-c4-initrd: 16 questions, 16 bit identical, 0 differ
+paper-img-q4_k_m-c1-linked: 16 questions, 16 bit identical, 0 differ
+paper-img-q4_k_m-c1-initrd: 16 questions, 16 bit identical, 0 differ
+DIFFER q4: Give me a short recipe for pasta with tomato sauce.
+paper-img-q4_k_m-c4-linked: 16 questions, 15 bit identical, 1 differ
+paper-img-q4_k_m-c4-initrd: 16 questions, 16 bit identical, 0 differ

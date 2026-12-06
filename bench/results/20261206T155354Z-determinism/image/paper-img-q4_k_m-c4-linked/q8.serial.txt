@@ -1,0 +1,8 @@
+ggufc image: 94894144 bytes model RAM, MMU on after 0.118 ms, 4 cores up after 0.261 ms
+To calculate 17 times 23, follow these steps:
+
+1. Multiply 17 by 17: 17 x 17 = 314
+2. Multiply 314 by 23: 314 x 23 = 7
+ids: 2068 7529 216 33 39 1711 216 34 35 28 1066 623 3301 42 1116 33 30 39403 318 216 33 39 411 216 33 39 42 216 33 39 1792 216 33 39 446 216 35 33 36 198 34 30 39403 318 216 35 33 36 411 216 34 35 42 216 35 33 36 1792 216 34 35 446 216 39
+logits_crc32: c66b8c85
+{"platform": "image", "n_prompt": 44, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.055, "mmu_on_ms": 0.118, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.261, "prefill_ms": 21.848, "first_token_ms_since_entry": 22.388, "decode_tok_s": 402.657, "ram_bytes": 94894144, "stack_used_bytes": 125680, "image_bytes": 209715200}

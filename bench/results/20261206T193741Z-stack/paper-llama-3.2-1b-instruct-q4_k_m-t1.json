@@ -1,0 +1,23 @@
+{
+ "dir": "/Users/antonello/Dev/ggufc/public/out/paper-llama-3.2-1b-instruct-q4_k_m-t1",
+ "cc": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "cflags": "-O3 -mcpu=native",
+ "entries": {
+  "m_atan_d": 0,
+  "m_chat_prefix": 608,
+  "m_detokenize": 0,
+  "m_eval": 1680,
+  "m_eval_embd": 1680,
+  "m_hidden": 64,
+  "m_init": 0,
+  "m_sample": 608
+ },
+ "worst_bytes": 1680,
+ "worst_entry": "m_eval",
+ "functions": 31,
+ "external_calls": [],
+ "dynamic_frames": [],
+ "indirect_calls_in": [],
+ "cycles": [],
+ "exact": true
+}

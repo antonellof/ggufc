@@ -1,0 +1,7 @@
+ggufc image: 94891072 bytes model RAM, MMU on after 0.116 ms, 4 cores up after 0.260 ms
+The sky blue is a result of the way our eyes perceive light. When sunlight enters the Earth's atmosphere, it is scattered in all directions by tiny particles called molecules. These particles scatter the shorter wavelengths of light, such as blue and violet, more than the longer wavelengths, like red and orange.
+
+The blue
+ids: 504 6376 4461 314 253 966 282 260 970 653 3497 13461 1420 30 1550 8118 13351 260 2591 506 5264 28 357 314 13490 281 511 8939 411 5383 5469 1217 6756 30 1216 5469 15802 260 9895 20518 282 1420 28 715 347 4461 284 33871 28 540 670 260 2848 20518 28 702 2382 284 10245 30 198 198 504 4461
+logits_crc32: 10678c22
+{"platform": "image", "n_prompt": 36, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.050, "mmu_on_ms": 0.116, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.260, "prefill_ms": 14.615, "first_token_ms_since_entry": 15.140, "decode_tok_s": 400.606, "ram_bytes": 94891072, "stack_used_bytes": 125232, "image_bytes": 249561088}

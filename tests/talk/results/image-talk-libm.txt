@@ -1,0 +1,15 @@
+# tests/talk/image_check.py: the same image run against the hosted build with the host's libm (expf/sinf differ from rt.c)
+turns: image 5, hosted 5
+answers' audio: image 5 answers (1028096 of 1028096 samples), hosted 5, DIFFER
+  answer 1: 96256 vs 96256 samples, max diff 14
+  answer 2: 407552 vs 407552 samples, max diff 12
+  answer 3: 245760 vs 245760 samples, max diff 11
+  answer 4: 253952 vs 253952 samples, max diff 21
+  answer 5: 24576 vs 24576 samples, max diff 10
+turn 1: equal; latency 2045 ms, gaps 0, dropped 0  'Hi there. Can you recommend a good name for a blac'
+turn 2: equal; latency 1767 ms, gaps 0, dropped 0  'I like that one. What should I feed her?'
+turn 3: equal; latency 1956 ms, gaps 0, dropped 0  'How often should I take her to the vet?'
+turn 4: equal; latency 1537 ms, gaps 0, dropped 0  'Thanks. Can you tell me a fun fact about cats?'
+turn 5: equal; latency 1426 ms, gaps 0, dropped 0  "That's great. Goodbye for now."
+latency p50 1767 p99 2041 max 2045 ms
+FAIL

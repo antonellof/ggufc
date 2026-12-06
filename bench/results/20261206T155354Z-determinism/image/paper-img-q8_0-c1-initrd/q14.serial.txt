@@ -1,0 +1,7 @@
+ggufc image: 94891016 bytes model RAM, MMU on after 0.131 ms, 1 core
+A virus and a bacterium are both microorganisms that can cause disease, but they differ in their structure, function, and the way they interact with their host.
+
+A virus is a non-living, infectious particle that is composed of genetic material (DNA or RNA) enclosed in a protective coat called a capsule.
+ids: 49 3329 284 253 22596 359 1062 15927 338 416 1728 1611 28 564 502 9094 281 480 2678 28 1517 28 284 260 970 502 2298 351 480 3167 30 198 198 49 3329 314 253 1603 29 23209 28 11098 10513 338 314 8168 282 4217 1376 365 17050 355 10986 25 20657 281 253 8399 10078 1217 253 10170 1951 30
+logits_crc32: 2e5453d1
+{"platform": "image", "n_prompt": 41, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.045, "mmu_on_ms": 0.131, "weights": "initrd", "weights_checked_ms": 22.520, "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 35.884, "first_token_ms_since_entry": 58.635, "decode_tok_s": 307.749, "ram_bytes": 94891016, "stack_used_bytes": 125400, "image_bytes": 98566144}

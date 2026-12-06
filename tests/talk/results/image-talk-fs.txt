@@ -1,0 +1,11 @@
+# tests/talk/image_check.py on the kernel image's talk=1 run (QEMU, HVF, 1 core) against the hosted FREESTANDING=1 build, same microphone file
+ggufc image: 51856904 bytes model RAM, MMU on after 12.194 ms, 1 core
+turns: image 5, hosted 5
+answers' audio: image 5 answers (1028096 of 1028096 samples), hosted 5, bit identical
+turn 1: equal; latency 2045 ms, gaps 0, dropped 0  'Hi there. Can you recommend a good name for a blac'
+turn 2: equal; latency 1767 ms, gaps 0, dropped 0  'I like that one. What should I feed her?'
+turn 3: equal; latency 1956 ms, gaps 0, dropped 0  'How often should I take her to the vet?'
+turn 4: equal; latency 1537 ms, gaps 0, dropped 0  'Thanks. Can you tell me a fun fact about cats?'
+turn 5: equal; latency 1426 ms, gaps 0, dropped 0  "That's great. Goodbye for now."
+latency p50 1767 p99 2041 max 2045 ms
+PASS

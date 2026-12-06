@@ -1,0 +1,5 @@
+ggufc image: 94894088 bytes model RAM, MMU on after 0.107 ms, 1 core
+The sky appears blue because the human eye perceives the blue light from the sun as a result of the scattering of shorter wavelengths, specifically blue light, by the atmosphere. As the sun's rays enter the Earth's atmosphere, they are scattered in all directions by the molecules and atoms of air, resulting in a blue tint.
+ids: 504 6376 4541 4461 975 260 1205 3323 41993 260 4461 1420 429 260 2388 347 253 966 282 260 24484 282 9895 20518 28 4170 4461 1420 28 411 260 5264 30 1032 260 2388 506 11005 4137 260 2591 506 5264 28 502 359 13490 281 511 8939 411 260 6756 284 9288 282 1512 28 4422 281 253 4461 35336 30
+logits_crc32: 94affffc
+{"platform": "image", "n_prompt": 40, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.161, "mmu_on_ms": 0.107, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 70.226, "first_token_ms_since_entry": 70.563, "decode_tok_s": 225.798, "ram_bytes": 94894088, "stack_used_bytes": 126528, "image_bytes": 205520896}

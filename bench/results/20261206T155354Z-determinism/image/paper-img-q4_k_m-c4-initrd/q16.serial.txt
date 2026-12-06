@@ -1,0 +1,14 @@
+ggufc image: 94894144 bytes model RAM, MMU on after 0.111 ms, 4 cores up after 16.981 ms
+The planets of the solar system are:
+
+1. Mercury
+2. Venus
+3. Earth
+4. Mars
+5. Jupiter
+6. Saturn
+7. Uranus
+8. Neptune
+ids: 504 9244 282 260 3693 817 359 42 1116 33 30 18593 198 34 30 16293 198 35 30 2591 198 36 30 7621 198 37 30 14713 198 38 30 16440 198 39 30 36985 198 40 30 30461 2
+logits_crc32: 12732366
+{"platform": "image", "n_prompt": 40, "n_gen": 41, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.085, "mmu_on_ms": 0.111, "weights": "initrd", "weights_checked_ms": 16.842, "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 16.981, "prefill_ms": 16.808, "first_token_ms_since_entry": 34.069, "decode_tok_s": 394.646, "ram_bytes": 94894144, "stack_used_bytes": 125824, "image_bytes": 102760448}

@@ -1,0 +1,23 @@
+{
+ "dir": "/Users/antonello/Dev/ggufc/public/out/paper-smollm2-135m-instruct-q8_0-t1",
+ "cc": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "cflags": "-O3 -mcpu=native",
+ "entries": {
+  "m_atan_d": 0,
+  "m_chat_prefix": 624,
+  "m_detokenize": 0,
+  "m_eval": 125584,
+  "m_eval_embd": 125584,
+  "m_hidden": 64,
+  "m_init": 0,
+  "m_sample": 608
+ },
+ "worst_bytes": 125584,
+ "worst_entry": "m_eval",
+ "functions": 32,
+ "external_calls": [],
+ "dynamic_frames": [],
+ "indirect_calls_in": [],
+ "cycles": [],
+ "exact": true
+}

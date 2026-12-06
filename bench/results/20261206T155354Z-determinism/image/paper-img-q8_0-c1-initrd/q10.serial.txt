@@ -1,0 +1,5 @@
+ggufc image: 94891016 bytes model RAM, MMU on after 0.114 ms, 1 core
+In the final act of Romeo and Juliet, the tragic love story of Romeo and Juliet's parents, the feud between the Montagues and Capulets, and the tragic death of their son, sets the stage for the tragic ending of the play.
+ids: 788 260 3403 705 282 30493 284 29117 28 260 16249 2606 1977 282 30493 284 29117 506 2652 28 260 632 413 826 260 6483 6156 284 7413 1951 849 28 284 260 16249 2112 282 480 4132 28 5208 260 3632 327 260 16249 10808 282 260 1238 30 2
+logits_crc32: 742400b4
+{"platform": "image", "n_prompt": 43, "n_gen": 52, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.065, "mmu_on_ms": 0.114, "weights": "initrd", "weights_checked_ms": 22.479, "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 39.184, "first_token_ms_since_entry": 61.882, "decode_tok_s": 309.073, "ram_bytes": 94891016, "stack_used_bytes": 125400, "image_bytes": 98566144}

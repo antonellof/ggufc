@@ -1,0 +1,454 @@
+{
+ "model": "smollm2-135m-instruct",
+ "target": "host-generic",
+ "ggufc_git": "28b868d4bb3c0bce83b6610274758b4bdd76cc89",
+ "references": "tests/parity/out/p32/smollm2 (ref32.sh, llama.cpp b12952)",
+ "results": [
+  {
+   "fault": "none",
+   "quant": "q8_0",
+   "edits": [],
+   "max_abs": 2.519747734069824,
+   "top1_generated": 0.9775390625,
+   "top1_llama_self": 0.97509765625,
+   "kl_mean": 0.002226660898366807,
+   "kl_max": 0.052911896284744415,
+   "flips_only_build": 40,
+   "flips_only_llama": 50,
+   "mcnemar_p_one_sided": 0.876946775141861,
+   "mann_whitney_p_one_sided": 0.6585319186136211,
+   "flip_margin_median_build": 0.06303119659423828,
+   "flip_margin_median_llama": 0.06607389450073242,
+   "calib_mcnemar_p": 0.9297308568652388,
+   "calib_mann_whitney_p": 0.8026258349992077,
+   "pass": true,
+   "gate": "Q gate: flips only build 40 vs only llama.cpp 50, McNemar p 0.877 >= 0.05; flip margins median 0.0630 (n 92) vs llama.cpp 0.0661 (n 102), Mann-Whitney p 0.659 >= 0.05; kl_mean 2.23e-03 < 0.01; n 4096 (top1 0.9775, llama.cpp self 0.9751)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "benign_softmax_float_sum",
+   "quant": "q8_0",
+   "edits": [
+    [
+     "    double sum = 0.0;\n    for (int i = 0; i < n; i++) {\n        const float e = expf(x[i] - max);",
+     "    float sum = 0.0f;\n    for (int i = 0; i < n; i++) {\n        const float e = expf(x[i] - max);"
+    ],
+    [
+     "        sum += (double)e;",
+     "        sum += e;"
+    ]
+   ],
+   "max_abs": 2.152712821960449,
+   "top1_generated": 0.974365234375,
+   "top1_llama_self": 0.97509765625,
+   "kl_mean": 0.0022425137391324903,
+   "kl_max": 0.10359433727841703,
+   "flips_only_build": 50,
+   "flips_only_llama": 47,
+   "mcnemar_p_one_sided": 0.41960683092204165,
+   "mann_whitney_p_one_sided": 0.4759401901877501,
+   "flip_margin_median_build": 0.06375312805175781,
+   "flip_margin_median_llama": 0.06607389450073242,
+   "calib_mcnemar_p": 0.9297308568652388,
+   "calib_mann_whitney_p": 0.8026258349992077,
+   "pass": true,
+   "gate": "Q gate: flips only build 50 vs only llama.cpp 47, McNemar p 0.420 >= 0.05; flip margins median 0.0638 (n 105) vs llama.cpp 0.0661 (n 102), Mann-Whitney p 0.476 >= 0.05; kl_mean 2.24e-03 < 0.01; n 4096 (top1 0.9744, llama.cpp self 0.9751)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "rmsnorm_eps_x10",
+   "quant": "q8_0",
+   "edits": [
+    [
+     "const float scale = 1.0f / sqrtf(mean + eps);",
+     "const float scale = 1.0f / sqrtf(mean + 10.0f * eps);"
+    ]
+   ],
+   "max_abs": 2.772570848464966,
+   "top1_generated": 0.97216796875,
+   "top1_llama_self": 0.97509765625,
+   "kl_mean": 0.002921447955013024,
+   "kl_max": 0.058391054750650026,
+   "flips_only_build": 59,
+   "flips_only_llama": 47,
+   "mcnemar_p_one_sided": 0.14264221093282908,
+   "mann_whitney_p_one_sided": 0.3172460047392759,
+   "flip_margin_median_build": 0.06960773468017578,
+   "flip_margin_median_llama": 0.06607389450073242,
+   "calib_mcnemar_p": 0.9297308568652388,
+   "calib_mann_whitney_p": 0.8026258349992077,
+   "pass": true,
+   "gate": "Q gate: flips only build 59 vs only llama.cpp 47, McNemar p 0.143 >= 0.05; flip margins median 0.0696 (n 114) vs llama.cpp 0.0661 (n 102), Mann-Whitney p 0.317 >= 0.05; kl_mean 2.92e-03 < 0.01; n 4096 (top1 0.9722, llama.cpp self 0.9751)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "attn_drops_newest_key_after_128",
+   "quant": "q8_0",
+   "edits": [
+    [
+     "    const int gqa = n_head / n_kv_head;\n",
+     "    const int gqa = n_head / n_kv_head;\n    if (n_pos > 128) n_pos--;\n"
+    ]
+   ],
+   "max_abs": 21.182937622070312,
+   "top1_generated": 0.957763671875,
+   "top1_llama_self": 0.97509765625,
+   "kl_mean": 0.018566401958782647,
+   "kl_max": 2.2545508109881576,
+   "flips_only_build": 122,
+   "flips_only_llama": 51,
+   "mcnemar_p_one_sided": 3.3962455535883116e-08,
+   "mann_whitney_p_one_sided": 7.330615100181343e-10,
+   "flip_margin_median_build": 0.1839141845703125,
+   "flip_margin_median_llama": 0.06607389450073242,
+   "calib_mcnemar_p": 0.9297308568652388,
+   "calib_mann_whitney_p": 0.8026258349992077,
+   "pass": false,
+   "gate": "Q gate: flips only build 122 vs only llama.cpp 51, McNemar p 0.000 >= 0.05; flip margins median 0.1839 (n 173) vs llama.cpp 0.0661 (n 102), Mann-Whitney p 0.000 >= 0.05; kl_mean 1.86e-02 < 0.01; n 4096 (top1 0.9578, llama.cpp self 0.9751)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  },
+  {
+   "fault": "rope_last_pair_not_rotated",
+   "quant": "q8_0",
+   "edits": [
+    [
+     "        for (int i = 0; i < hd / 2; i++) {\n            const float x0 = v[2 * i];",
+     "        for (int i = 0; i < hd / 2 - 1; i++) {\n            const float x0 = v[2 * i];"
+    ]
+   ],
+   "max_abs": 2.4390954971313477,
+   "top1_generated": 0.97900390625,
+   "top1_llama_self": 0.97509765625,
+   "kl_mean": 0.002331843319421196,
+   "kl_max": 0.05670829540589387,
+   "flips_only_build": 33,
+   "flips_only_llama": 49,
+   "mcnemar_p_one_sided": 0.9700958308328419,
+   "mann_whitney_p_one_sided": 0.8454186338577436,
+   "flip_margin_median_build": 0.05111217498779297,
+   "flip_margin_median_llama": 0.06607389450073242,
+   "calib_mcnemar_p": 0.9297308568652388,
+   "calib_mann_whitney_p": 0.8026258349992077,
+   "pass": true,
+   "gate": "Q gate: flips only build 33 vs only llama.cpp 49, McNemar p 0.970 >= 0.05; flip margins median 0.0511 (n 86) vs llama.cpp 0.0661 (n 102), Mann-Whitney p 0.845 >= 0.05; kl_mean 2.33e-03 < 0.01; n 4096 (top1 0.9790, llama.cpp self 0.9751)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "q8_act_round_toward_zero",
+   "quant": "q8_0",
+   "edits": [
+    [
+     "q[blk * 32 + i] = (int8_t)nearbyintf(xb[i] * id);",
+     "q[blk * 32 + i] = (int8_t)(xb[i] * id);"
+    ]
+   ],
+   "max_abs": 13.135088920593262,
+   "top1_generated": 0.94970703125,
+   "top1_llama_self": 0.97509765625,
+   "kl_mean": 0.01403477297966998,
+   "kl_max": 0.4098925598490057,
+   "flips_only_build": 144,
+   "flips_only_llama": 40,
+   "mcnemar_p_one_sided": 2.759103848528159e-15,
+   "mann_whitney_p_one_sided": 5.02392295325405e-08,
+   "flip_margin_median_build": 0.1226949691772461,
+   "flip_margin_median_llama": 0.06607389450073242,
+   "calib_mcnemar_p": 0.9297308568652388,
+   "calib_mann_whitney_p": 0.8026258349992077,
+   "pass": false,
+   "gate": "Q gate: flips only build 144 vs only llama.cpp 40, McNemar p 0.000 >= 0.05; flip margins median 0.1227 (n 206) vs llama.cpp 0.0661 (n 102), Mann-Whitney p 0.000 >= 0.05; kl_mean 1.40e-02 < 0.01; n 4096 (top1 0.9497, llama.cpp self 0.9751)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  },
+  {
+   "fault": "q8_act_scale_128_overflow",
+   "quant": "q8_0",
+   "edits": [
+    [
+     "const float dd = amax / 127.0f;",
+     "const float dd = amax / 128.0f;"
+    ]
+   ],
+   "max_abs": 79.03982543945312,
+   "top1_generated": 0.000732421875,
+   "top1_llama_self": 0.97509765625,
+   "kl_mean": 20.38045139555307,
+   "kl_max": 80.89778320626937,
+   "flips_only_build": 3991,
+   "flips_only_llama": 0,
+   "mcnemar_p_one_sided": 0.0,
+   "mann_whitney_p_one_sided": 1.0630688882323278e-58,
+   "flip_margin_median_build": 2.331073760986328,
+   "flip_margin_median_llama": 0.06607389450073242,
+   "calib_mcnemar_p": 0.9297308568652388,
+   "calib_mann_whitney_p": 0.8026258349992077,
+   "pass": false,
+   "gate": "Q gate: flips only build 3991 vs only llama.cpp 0, McNemar p 0.000 >= 0.05; flip margins median 2.3311 (n 4093) vs llama.cpp 0.0661 (n 102), Mann-Whitney p 0.000 >= 0.05; kl_mean 2.04e+01 < 0.01; n 4096 (top1 0.0007, llama.cpp self 0.9751)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  },
+  {
+   "fault": "none",
+   "quant": "q4_k_m",
+   "edits": [],
+   "max_abs": 3.539273262023926,
+   "top1_generated": 0.975341796875,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 0.004129348190893947,
+   "kl_max": 0.1204955083918667,
+   "flips_only_build": 45,
+   "flips_only_llama": 51,
+   "mcnemar_p_one_sided": 0.7624239750067138,
+   "mann_whitney_p_one_sided": 0.7632692752782817,
+   "flip_margin_median_build": 0.08750724792480469,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": true,
+   "gate": "Q gate: flips only build 45 vs only llama.cpp 51, McNemar p 0.762 >= 0.05; flip margins median 0.0875 (n 101) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.763 >= 0.05; kl_mean 4.13e-03 < 0.01; n 4096 (top1 0.9753, llama.cpp self 0.9739)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "benign_softmax_float_sum",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "    double sum = 0.0;\n    for (int i = 0; i < n; i++) {\n        const float e = expf(x[i] - max);",
+     "    float sum = 0.0f;\n    for (int i = 0; i < n; i++) {\n        const float e = expf(x[i] - max);"
+    ],
+    [
+     "        sum += (double)e;",
+     "        sum += e;"
+    ]
+   ],
+   "max_abs": 3.4659786224365234,
+   "top1_generated": 0.973876953125,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 0.004078636440331832,
+   "kl_max": 0.14340053609077083,
+   "flips_only_build": 52,
+   "flips_only_llama": 52,
+   "mcnemar_p_one_sided": 0.5390255861867845,
+   "mann_whitney_p_one_sided": 0.34592998037036937,
+   "flip_margin_median_build": 0.10168743133544922,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": true,
+   "gate": "Q gate: flips only build 52 vs only llama.cpp 52, McNemar p 0.539 >= 0.05; flip margins median 0.1017 (n 107) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.346 >= 0.05; kl_mean 4.08e-03 < 0.01; n 4096 (top1 0.9739, llama.cpp self 0.9739)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "rmsnorm_eps_x10",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "const float scale = 1.0f / sqrtf(mean + eps);",
+     "const float scale = 1.0f / sqrtf(mean + 10.0f * eps);"
+    ]
+   ],
+   "max_abs": 3.745948076248169,
+   "top1_generated": 0.974853515625,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 0.005055419715507531,
+   "kl_max": 0.10707721048258537,
+   "flips_only_build": 54,
+   "flips_only_llama": 58,
+   "mcnemar_p_one_sided": 0.6816001141928835,
+   "mann_whitney_p_one_sided": 0.3628041312557245,
+   "flip_margin_median_build": 0.10521316528320312,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": true,
+   "gate": "Q gate: flips only build 54 vs only llama.cpp 58, McNemar p 0.682 >= 0.05; flip margins median 0.1052 (n 103) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.363 >= 0.05; kl_mean 5.06e-03 < 0.01; n 4096 (top1 0.9749, llama.cpp self 0.9739)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "attn_drops_newest_key_after_128",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "    const int gqa = n_head / n_kv_head;\n",
+     "    const int gqa = n_head / n_kv_head;\n    if (n_pos > 128) n_pos--;\n"
+    ]
+   ],
+   "max_abs": 21.377012252807617,
+   "top1_generated": 0.95654296875,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 0.020098504652066536,
+   "kl_max": 2.8456899405502645,
+   "flips_only_build": 119,
+   "flips_only_llama": 48,
+   "mcnemar_p_one_sided": 1.9128038278257877e-08,
+   "mann_whitney_p_one_sided": 2.5712709232986797e-05,
+   "flip_margin_median_build": 0.1707754135131836,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": false,
+   "gate": "Q gate: flips only build 119 vs only llama.cpp 48, McNemar p 0.000 >= 0.05; flip margins median 0.1708 (n 178) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.000 >= 0.05; kl_mean 2.01e-02 < 0.01; n 4096 (top1 0.9565, llama.cpp self 0.9739)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  },
+  {
+   "fault": "rope_last_pair_not_rotated",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "        for (int i = 0; i < hd / 2; i++) {\n            const float x0 = v[2 * i];",
+     "        for (int i = 0; i < hd / 2 - 1; i++) {\n            const float x0 = v[2 * i];"
+    ]
+   ],
+   "max_abs": 4.01541805267334,
+   "top1_generated": 0.97119140625,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 0.004274493623770436,
+   "kl_max": 0.06304134152164628,
+   "flips_only_build": 56,
+   "flips_only_llama": 45,
+   "mcnemar_p_one_sided": 0.15986366035013275,
+   "mann_whitney_p_one_sided": 0.7338340599296864,
+   "flip_margin_median_build": 0.08645153045654297,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": true,
+   "gate": "Q gate: flips only build 56 vs only llama.cpp 45, McNemar p 0.160 >= 0.05; flip margins median 0.0865 (n 118) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.734 >= 0.05; kl_mean 4.27e-03 < 0.01; n 4096 (top1 0.9712, llama.cpp self 0.9739)",
+   "c1_flips_fail": false,
+   "c2_margins_fail": false,
+   "c3_kl_fail": false
+  },
+  {
+   "fault": "q4k_min_mask_5_bits",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "mn[j] = s12[j + 4] & 63;",
+     "mn[j] = s12[j + 4] & 31;"
+    ]
+   ],
+   "max_abs": 49.60070037841797,
+   "top1_generated": 0.4072265625,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 2.8277576542439187,
+   "kl_max": 21.449748289801793,
+   "flips_only_build": 2337,
+   "flips_only_llama": 16,
+   "mcnemar_p_one_sided": 0.0,
+   "mann_whitney_p_one_sided": 1.3685929748904573e-55,
+   "flip_margin_median_build": 1.7562103271484375,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": false,
+   "gate": "Q gate: flips only build 2337 vs only llama.cpp 16, McNemar p 0.000 >= 0.05; flip margins median 1.7562 (n 2428) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.000 >= 0.05; kl_mean 2.83e+00 < 0.01; n 4096 (top1 0.4072, llama.cpp self 0.9739)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  },
+  {
+   "fault": "q4k_scale_high_bits_shift",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "sc[j] = (uint8_t)((s12[j + 4] & 0xF) | ((s12[j - 4] >> 6) << 4));",
+     "sc[j] = (uint8_t)((s12[j + 4] & 0xF) | ((s12[j - 4] >> 6) << 3));"
+    ]
+   ],
+   "max_abs": 47.985862731933594,
+   "top1_generated": 0.37060546875,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 3.418834511964478,
+   "kl_max": 23.636820868594718,
+   "flips_only_build": 2482,
+   "flips_only_llama": 11,
+   "mcnemar_p_one_sided": 0.0,
+   "mann_whitney_p_one_sided": 6.128931665921197e-55,
+   "flip_margin_median_build": 1.7485370635986328,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": false,
+   "gate": "Q gate: flips only build 2482 vs only llama.cpp 11, McNemar p 0.000 >= 0.05; flip margins median 1.7485 (n 2578) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.000 >= 0.05; kl_mean 3.42e+00 < 0.01; n 4096 (top1 0.3706, llama.cpp self 0.9739)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  },
+  {
+   "fault": "q6k_high_bit_lost_in_one_subblock",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "(((qh[l] >> (2 * k)) & 3) << 4)",
+     "(((qh[l] >> (2 * k)) & (k == 3 ? 1 : 3)) << 4)"
+    ]
+   ],
+   "max_abs": 50.820220947265625,
+   "top1_generated": 0.269287109375,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 4.6296048820296365,
+   "kl_max": 24.873580804174388,
+   "flips_only_build": 2895,
+   "flips_only_llama": 9,
+   "mcnemar_p_one_sided": 0.0,
+   "mann_whitney_p_one_sided": 6.564044805661657e-57,
+   "flip_margin_median_build": 2.0312938690185547,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": false,
+   "gate": "Q gate: flips only build 2895 vs only llama.cpp 9, McNemar p 0.000 >= 0.05; flip margins median 2.0313 (n 2993) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.000 >= 0.05; kl_mean 4.63e+00 < 0.01; n 4096 (top1 0.2693, llama.cpp self 0.9739)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  },
+  {
+   "fault": "q8k_act_truncate",
+   "quant": "q4_k_m",
+   "edits": [
+    [
+     "const int v = k_nearest_int(iscale * xb[j]);",
+     "const int v = (int)(iscale * xb[j]);"
+    ]
+   ],
+   "max_abs": 20.81804656982422,
+   "top1_generated": 0.9580078125,
+   "top1_llama_self": 0.973876953125,
+   "kl_mean": 0.015860268472480156,
+   "kl_max": 1.4659324259067301,
+   "flips_only_build": 111,
+   "flips_only_llama": 46,
+   "mcnemar_p_one_sided": 1.1079742038204255e-07,
+   "mann_whitney_p_one_sided": 0.0009305488882685936,
+   "flip_margin_median_build": 0.13953828811645508,
+   "flip_margin_median_llama": 0.10052299499511719,
+   "calib_mcnemar_p": 0.9859552660261108,
+   "calib_mann_whitney_p": 0.8250229931010671,
+   "pass": false,
+   "gate": "Q gate: flips only build 111 vs only llama.cpp 46, McNemar p 0.000 >= 0.05; flip margins median 0.1395 (n 172) vs llama.cpp 0.1005 (n 107), Mann-Whitney p 0.001 >= 0.05; kl_mean 1.59e-02 < 0.01; n 4096 (top1 0.9580, llama.cpp self 0.9739)",
+   "c1_flips_fail": true,
+   "c2_margins_fail": true,
+   "c3_kl_fail": true
+  }
+ ]
+}

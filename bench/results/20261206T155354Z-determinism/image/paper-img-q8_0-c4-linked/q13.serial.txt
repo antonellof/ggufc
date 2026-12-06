@@ -1,0 +1,5 @@
+ggufc image: 94891072 bytes model RAM, MMU on after 0.126 ms, 4 cores up after 0.279 ms
+One of the most effective ways to learn a new language is through immersion. Try to immerse yourself in the language by listening to native speakers, watching TV shows and movies in the language, and reading books and articles in the language. You can also join a language exchange program or chat with a native speaker to practice speaking and
+ids: 2705 282 260 768 2430 1853 288 835 253 725 1789 314 738 21539 30 8061 288 26764 2747 281 260 1789 411 6858 288 4534 10546 28 7956 7372 2744 284 10026 281 260 1789 28 284 2539 2905 284 5032 281 260 1789 30 1206 416 597 5757 253 1789 5487 1578 355 11743 351 253 4534 10831 288 2180 5914 284
+logits_crc32: 9d2b3a30
+{"platform": "image", "n_prompt": 41, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.054, "mmu_on_ms": 0.126, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.279, "prefill_ms": 15.635, "first_token_ms_since_entry": 16.172, "decode_tok_s": 382.420, "ram_bytes": 94891072, "stack_used_bytes": 125232, "image_bytes": 249561088}

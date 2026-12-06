@@ -1,0 +1,7 @@
+PASS generic cores=2 tsan reports=0
+PASS generic cores=3 tsan reports=0
+PASS generic cores=4 tsan reports=0
+PASS neon cores=2 tsan reports=0
+PASS neon cores=3 tsan reports=0
+PASS neon cores=4 tsan reports=0
+exit 0

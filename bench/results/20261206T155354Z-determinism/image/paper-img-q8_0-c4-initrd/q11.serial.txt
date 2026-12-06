@@ -1,0 +1,12 @@
+ggufc image: 94891072 bytes model RAM, MMU on after 0.123 ms, 4 cores up after 22.678 ms
+Here's a Python function that reverses a string:
+
+```python
+def reverse_string(s):
+    return s[::-1]
+```
+
+This function uses Python's slice notation `s[::-1]` to create a reversed copy of the input string. The `[::-1]` slice means
+ids: 4590 506 253 5905 1517 338 10557 266 253 4928 42 198 198 3725 5367 198 1604 8535 79 5931 24 99 727 472 1003 262 43788 33 77 198 3725 198 198 1348 1517 2925 5905 506 17061 20431 2179 99 43788 33 77 80 288 1464 253 19275 3784 282 260 3007 4928 30 378 2179 43788 33 77 80 17061 1530
+logits_crc32: 2e3f58d5
+{"platform": "image", "n_prompt": 40, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.053, "mmu_on_ms": 0.123, "weights": "initrd", "weights_checked_ms": 22.545, "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 22.678, "prefill_ms": 10.503, "first_token_ms_since_entry": 33.449, "decode_tok_s": 388.352, "ram_bytes": 94891072, "stack_used_bytes": 125408, "image_bytes": 102760448}

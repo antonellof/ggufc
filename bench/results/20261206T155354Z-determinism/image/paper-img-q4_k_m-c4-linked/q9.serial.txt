@@ -1,0 +1,7 @@
+ggufc image: 94894144 bytes model RAM, MMU on after 0.113 ms, 4 cores up after 0.270 ms
+Here are three uses of copper:
+
+1. **Copper is used in the production of steel**: Copper is a key component in the production of steel, as it is the primary metal used in the formation of steel. It is also used in the production of other metals, such as aluminum, iron, and nickel
+ids: 4590 359 1296 2925 282 8548 42 1116 33 30 1903 36879 456 314 804 281 260 2262 282 6752 4253 26031 314 253 1646 5077 281 260 2262 282 6752 28 347 357 314 260 3003 4718 804 281 260 5184 282 6752 30 657 314 597 804 281 260 2262 282 550 9195 28 715 347 13070 28 4688 28 284 22635
+logits_crc32: 9511eb30
+{"platform": "image", "n_prompt": 36, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.052, "mmu_on_ms": 0.113, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.270, "prefill_ms": 18.462, "first_token_ms_since_entry": 19.012, "decode_tok_s": 389.331, "ram_bytes": 94894144, "stack_used_bytes": 125680, "image_bytes": 209715200}

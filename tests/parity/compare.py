@@ -264,6 +264,12 @@ def main() -> int:
                         "flip_ratio_upper95_prompts": ratio_upper_cluster(bi, ci)})
         mb, mn = margin[b_ != r_], margin[nb != r_]
         pm = mann_whitney_greater(mb, mn)
+        # reported, not part of the gate: criterion 2 on lone flips only (positions where
+        # exactly one of build and N differs from R), so the two samples share no position
+        lb, ln = margin[(b_ != r_) & (nb == r_)], margin[(nb != r_) & (b_ == r_)]
+        summary.update({"lone_flip_margin_median_build": float(np.median(lb)) if len(lb) else 0.0,
+                        "lone_flip_margin_median_llama": float(np.median(ln)) if len(ln) else 0.0,
+                        "lone_mann_whitney_p_one_sided": mann_whitney_greater(lb, ln)})
         med = lambda v: float(np.median(v)) if len(v) else 0.0
         summary.update({"top1_llama_self": float((nb == r_).mean()), "flips_only_build": only_build, "flips_only_llama": only_n,
                         "mcnemar_p_one_sided": p, "flips_build": int(len(mb)), "flips_llama": int(len(mn)),
