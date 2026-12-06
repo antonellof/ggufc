@@ -101,7 +101,7 @@ footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--m
     <h1>The model without a runtime</h1>
     <p class="lead">GGUFC compiles one GGUF model file into plain C99 that runs that one model on one CPU. There's no inference engine and no <code>malloc</code>, and the exact RAM is known before the program runs. The same output builds into a C library, a command-line chat, or an arm64 kernel image that boots in place of Linux.</p>
     <div class="btns">
-      <a class="btn primary" href="#download" id="hero-dl">Download v0.2.0</a>
+      <a class="btn primary" href="#download" id="hero-dl">Download v0.3.0</a>
       <a class="btn" href="#howto">Get started</a>
       <a class="btn" href="https://github.com/antonellof/ggufc">Source on GitHub</a>
     </div>
@@ -164,7 +164,7 @@ footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--m
 <section id="download">
   <div class="wrap">
     <h2>Download</h2>
-    <p class="sub">The ready-made images and weights below come from <span id="rel-name">release v0.2.0</span>. The generated C sources are in <a href="https://github.com/antonellof/ggufc/tree/main/examples/prebuilt"><code>examples/prebuilt</code></a>. To build them you need only a C compiler and <code>make</code>: no Rust and no GGUF.</p>
+    <p class="sub">The ready-made images and weights below come from <span id="rel-name">release v0.3.0</span>. The generated C sources are in <a href="https://github.com/antonellof/ggufc/tree/main/examples/prebuilt"><code>examples/prebuilt</code></a>. To build them you need only a C compiler and <code>make</code>: no Rust and no GGUF.</p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>File</th><th>What it is</th><th>Size</th><th>SHA-256</th></tr></thead>
@@ -211,7 +211,7 @@ footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--m
       <p>Run a ready-made build with a C compiler and <code>make</code>. On x86 or older arm64, use <code>smollm2-135m-q4_k_m-portable-c</code> instead.</p>
 <pre><code>git clone https://github.com/antonellof/ggufc && cd ggufc
 cd examples/prebuilt/smollm2-135m-q4_k_m-arm64
-curl -L -o weights.bin https://github.com/antonellof/ggufc/releases/download/v0.2.0/smollm2-135m-q4_k_m-weights.bin
+curl -L -o weights.bin https://github.com/antonellof/ggufc/releases/download/v0.3.0/smollm2-135m-q4_k_m-weights.bin
 make
 ./build/model -p "What is the capital of France?"   # one answer
 ./build/model                                       # chat in the terminal</code></pre>
@@ -221,7 +221,7 @@ make
     <div class="panel" role="tabpanel" id="t-qemu" aria-labelledby="b-qemu" hidden>
       <p>Build the model as an arm64 kernel and boot it in QEMU. You need clang, <code>ld.lld</code> and <code>llvm-objcopy</code> to link the image.</p>
 <pre><code>cd examples/prebuilt/qwen2.5-0.5b-q4_k_m-qemu
-curl -L -o weights.bin https://github.com/antonellof/ggufc/releases/download/v0.2.0/qwen2.5-0.5b-q4_k_m-weights.bin
+curl -L -o weights.bin https://github.com/antonellof/ggufc/releases/download/v0.3.0/qwen2.5-0.5b-q4_k_m-weights.bin
 make image
 qemu-system-aarch64 -M virt -accel hvf -cpu host -smp 4 -m 1G -nographic -no-reboot \
   -kernel build/image/model.img -append "shutdown=1 prompt=What is the capital of France?"</code></pre>
@@ -398,7 +398,7 @@ document.querySelectorAll('pre').forEach(pre => {
   pre.appendChild(b);
 });
 
-// Downloads: the latest release from the GitHub API, else the v0.2.0 list below
+// Downloads: the latest release from the GitHub API, else the v0.3.0 list below
 const REPO = 'antonellof/ggufc';
 const DESCRIBE = [
   [/-raspi4-model\.img$/, 'Raspberry Pi 4 kernel image (SmolLM2-135M, 4 cores, weights linked): rename to model.img'],
@@ -411,13 +411,13 @@ const DESCRIBE = [
 ];
 const ORDER = [/raspi4-model/, /rk3588-model/, /rk3588-boot/, /^smollm2.*weights/, /^qwen.*weights/, /SHA256SUMS/, /\.gguf$/];
 const FALLBACK = {
-  tag: 'v0.2.0',
+  tag: 'v0.3.0',
   assets: [
     ['smollm2-135m-q4_k_m-raspi4-model.img', 107917824], ['smollm2-135m-q4_k_m-rk3588-model.img', 107917824],
     ['smollm2-135m-q4_k_m-rk3588-boot.scr', 1208], ['smollm2-135m-q4_k_m-weights.bin', 105820672],
     ['qwen2.5-0.5b-q4_k_m-weights.bin', 398318400], ['SHA256SUMS', 504],
     ['smollm2-135m-instruct-q4_k_m.gguf', 105454112], ['qwen2.5-0.5b-instruct-q4_k_m.gguf', 397807680],
-  ].map(([name, size]) => ({ name, size, browser_download_url: `https://github.com/${REPO}/releases/download/v0.2.0/${name}` })),
+  ].map(([name, size]) => ({ name, size, browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.0/${name}` })),
 };
 function human(n) { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >= 1000 && i < 3) { n /= 1000; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; }
 function rank(name) { const i = ORDER.findIndex(r => r.test(name)); return i < 0 ? 99 : i; }

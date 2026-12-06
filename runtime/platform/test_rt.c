@@ -9,6 +9,11 @@
 #include <stdio.h>
 #include <string.h>
 
+/* M_PI is POSIX, not C99: strict -std=c99 on glibc does not define it */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 float m_rt_sqrtf(float);
 float m_rt_expf(float);
 float m_rt_sinf(float);

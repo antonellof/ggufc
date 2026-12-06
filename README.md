@@ -112,7 +112,7 @@ Boot it as a kernel in QEMU, 4 cores:
 ./examples/qemu/run.sh smollm2-135m-instruct-q4_k_m.gguf "What is the capital of France?" 4
 ```
 
-No Rust? [`examples/prebuilt`](examples/prebuilt) has generated projects for SmolLM2 and Qwen2.5 on every target; the weights and board images are in the [release](https://github.com/antonellof/ggufc/releases/tag/v0.2.0).
+No Rust? [`examples/prebuilt`](examples/prebuilt) has generated projects for SmolLM2 and Qwen2.5 on every target; the weights and board images are in the [release](https://github.com/antonellof/ggufc/releases/tag/v0.3.0).
 
 > **Status: early.** Llama-style models work end to end as a hosted library and as a kernel image in QEMU. Nothing has run on real target hardware yet, and nothing here is production ready.
 
