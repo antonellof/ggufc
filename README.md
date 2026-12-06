@@ -3,26 +3,66 @@
 [![CI](https://github.com/antonellof/ggufc/actions/workflows/ci.yml/badge.svg)](https://github.com/antonellof/ggufc/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**A compiler for language models.** GGUFC turns one GGUF model file into plain C99 code that runs that one model on one CPU: no inference engine, no operating system required, no memory allocation, and the exact RAM known before the program runs.
-
-The same model compiles to a C library, a command-line program, or an arm64 kernel image that boots in place of Linux.
-
-**[Site, downloads and how-to](https://antonellof.github.io/ggufc/)** · **[Documentation](#documentation)** · **[Quick start](#quick-start)**
+**A compiler for language models: one GGUF file in, plain C99 out, no inference engine and no operating system needed.**
 
 ![Terminal recording: Qwen2.5-0.5B Q4_K_M compiled to C, built into an arm64 kernel image, booted in QEMU on 4 cores and answering a question](docs/demo-qemu.gif)
 
 *Qwen2.5-0.5B compiled to C, built into a 382 MB arm64 kernel image and booted in QEMU on 4 cores. No Linux and no libc in the VM: the model answers on the serial console and powers off.*
 
-## Contents
+## Index
 
-- [Demos](#demos)
-- [Why GGUFC](#why-ggufc)
-- [Quick start](#quick-start)
-- [What works today](#what-works-today)
-- [Performance](#performance)
-- [Documentation](#documentation)
-- [Roadmap](#roadmap)
-- [Contributing](#contributing)
+1. [What is GGUFC](#what-is-ggufc)
+2. [Why](#why)
+3. [Applications](#applications)
+4. [Demos](#demos)
+5. [Quick start](#quick-start)
+6. [What works today](#what-works-today)
+7. [Performance](#performance)
+8. [Documentation](#documentation)
+9. [Roadmap](#roadmap)
+10. [Contributing](#contributing)
+11. [License](#license)
+
+## What is GGUFC
+
+GGUFC is an ahead-of-time compiler. You give it a model in the GGUF format (the format llama.cpp and the local-LLM community use) and a profile of the target CPU. It writes a small, self-contained C project that runs that one model on that one CPU.
+
+In the generated project:
+
+- every tensor shape is a constant;
+- every buffer has a fixed place in one static memory block, and the compiler prints its size;
+- only the kernels this model needs are included, chosen for the target CPU;
+- the tokenizer and chat template are generated tables;
+- the weights stay binary, linked read-only or passed in by the boot loader.
+
+Any C compiler builds it into a C library, a command-line program, or an arm64 kernel image that boots in place of Linux. About 40 KB of code, plus the weights.
+
+## Why
+
+An inference engine such as llama.cpp reads the model file at every start, works out shapes, builds a graph, allocates buffers and picks kernels, every time and on every machine. GGUFC makes those decisions once, on your build machine. That gives you:
+
+- **Predictable memory.** No `malloc`, no file parsing, no graph. The model's RAM is `sizeof` one struct, known before the program runs and checked by the C compiler.
+- **Small and auditable code.** Short, readable C with fixed loops. You can review it, measure it and certify it.
+- **No operating system needed.** The code builds with no libc and no libm, so it runs on bare metal, in a boot loader or in a tiny virtual machine.
+- **Fast from power-on.** A device that only answers questions does not have to boot a general-purpose OS first.
+- **Checked results.** Every build is compared with a pinned llama.cpp, position by position ([Correctness](docs/correctness.md)).
+
+It is not a general inference engine: it supports a short list of models, and does them exactly.
+
+## Applications
+
+| Application | What GGUFC brings | Status |
+|---|---|---|
+| **Devices that boot into the model** (kiosk, industrial panel, robot, offline assistant on an Arm board) | The boot loader starts the model as the kernel: no Linux to boot or maintain, one image to update | Works in QEMU, directly and through stock U-Boot; board run pending |
+| **Voice and vision on the device** (voice assistant, camera that decides) | Speech recognition, chat, speech output and vision models compiled into one program with static memory | Works hosted and as a kernel image in QEMU |
+| **Robots with several models** | One model per task (hearing, thinking, seeing, moving), each its own image, sharing one memory | Shared memory works across QEMU images; the robot is in progress |
+| **Air-gapped or security-sensitive systems** | No file parser, no network stack, no heap at run time: a small attack surface to audit | Holds for every build |
+| **Certified or regulated products** | Memory sized at compile time, fixed loops, byte-identical output for the same model and target | Holds for every build |
+| **Embedding in a C program** | One `.c` file and one header, no dependencies | Works today |
+| **Instant-on, two chips** | A microcontroller answers simple requests at power-on and wakes the main chip only when needed | Planned |
+| **One microVM per agent** (Firecracker, Unikraft) | No guest OS to boot; read-only weights shared between VMs | Planned |
+
+More on the design and how it compares with other approaches: [Overview](docs/overview.md).
 
 ## Demos
 
@@ -38,24 +78,6 @@ Each demo runs on a development Mac, as a kernel image in QEMU with no OS in the
 [![The serial console of an arm64 kernel image booting in QEMU, then a machine eye that listens and answers by voice](docs/demo-talk.gif)](https://youtu.be/tds7e9E7x6A)
 
 More recordings (a chat on the image console, an emulated Raspberry Pi 4) and how each demo is made: [Kernel image](docs/kernel-image.md), [Speech](docs/speech.md), [Vision](docs/vision.md).
-
-## Why GGUFC
-
-An inference engine such as llama.cpp reads the model file at every start, works out shapes, builds a graph, allocates buffers and picks kernels. GGUFC makes those decisions once, on your build machine:
-
-- every tensor shape is a constant, and every buffer has a fixed place in one static block whose size the compiler prints;
-- only the kernels this model needs are included, chosen for the target CPU;
-- the tokenizer and chat template are generated tables;
-- the weights stay binary, in read-only memory or passed in by the boot loader.
-
-What you get:
-
-- **Predictable.** No `malloc`, no file parsing, no graph. The model's RAM is `sizeof` one struct, checked by the C compiler.
-- **Small and auditable.** About 40 KB of readable C with fixed loops, plus the weights.
-- **Runs where an engine cannot.** No libc, no libm: bare metal, a boot loader, or a tiny VM.
-- **Honest.** Every build is checked against a pinned llama.cpp ([Correctness](docs/correctness.md)).
-
-Good fits: devices that boot straight into a model, air-gapped or certified systems that need a small fixed attack surface, and C programs that want one model as one `.c` file. It is not a general inference engine: it supports a short list of models and does them exactly.
 
 ## Quick start
 
