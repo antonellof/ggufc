@@ -94,11 +94,19 @@ def ratio_upper(b: int, c: int, conf: float = 0.95) -> float:
     """One sided upper confidence bound on the flip rate ratio rate_build / rate_N from
     b and c, conditional on b + c (Clopper-Pearson for pi = b / (b + c), ratio =
     pi / (1 - pi)); assumes independent positions. inf when c is 0."""
-    from math import comb
+    from math import exp, lgamma, log
     n = b + c
     if c == 0:
         return float("inf")
-    cdf = lambda pi: sum(comb(n, i) * pi ** i * (1 - pi) ** (n - i) for i in range(b + 1))
+    lc = [lgamma(n + 1) - lgamma(i + 1) - lgamma(n - i + 1) for i in range(b + 1)]
+
+    def cdf(pi):  # binomial CDF in log space (no overflow for large n)
+        if pi >= 1.0:
+            return 0.0 if b < n else 1.0
+        t = [lc[i] + i * log(pi) + (n - i) * log1p(-pi) for i in range(b + 1)]
+        m = max(t)
+        return exp(m) * sum(exp(x - m) for x in t)
+    from math import log1p
     lo, hi = b / n, 1.0
     for _ in range(100):  # P(X <= b; pi_u) = 1 - conf
         mid = (lo + hi) / 2

@@ -888,13 +888,33 @@ type Mem = (Elem, u64, u64);
 
 /// Memory a call argument touches: (arena, element range), or None for memory outside
 /// the arena (weights, caches, the caller's logits, scalars).
-fn arg_mem(k: &KernelIr, a: &Arg) -> Option<(Elem, u64, u64)> {
+fn arg_mem(k: &KernelIr, a: &Arg) -> Option<Mem> {
     let b = match a {
         Arg::Buf(b, _) | Arg::BufAll(b) => &k.bufs[b.0 as usize],
         _ => return None,
     };
     let off = b.offset?;
     Some((b.elem, off, off + u64::from(b.rows) * u64::from(b.width)))
+}
+
+/// Arena memory touched by an argument, with its per token layout (see `arg_access`).
+type Access = (Mem, Option<(u64, u64)>);
+
+/// Whether accesses of `a` and `b` need a barrier between them: they overlap, and not both
+/// through row b of the same layout (each core then touches the same tokens in both calls).
+fn clash(a: &[Access], b: &[Access]) -> bool {
+    a.iter().any(|(x, tx)| b.iter().any(|(y, ty)| overlaps(&[*x], &[*y]) && !(tx.is_some() && tx == ty)))
+}
+
+/// An argument's arena memory and, for row b of a buffer (`Row::Token`), its per token
+/// layout (offset, width): token b touches only [offset + b * width, offset + (b + 1) * width).
+fn arg_access(k: &KernelIr, a: &Arg) -> Option<Access> {
+    let m = arg_mem(k, a)?;
+    let tok = match a {
+        Arg::Buf(b, Row::Token) => Some((m.1, u64::from(k.bufs[b.0 as usize].width))),
+        _ => None,
+    };
+    Some((m, tok))
 }
 
 fn overlaps(a: &[(Elem, u64, u64)], b: &[(Elem, u64, u64)]) -> bool {
@@ -934,7 +954,10 @@ pub fn row_cuts(rows: u32, cores: u32) -> Vec<u32> {
 /// core 0. Barriers separate what depends on what: between serial and shared work (both
 /// ways), and inside a run of shared calls whenever a call touches arena memory that an
 /// earlier call of the run writes, or writes memory that it reads, unless both are
-/// token split (each core then touches only its own rows). The memory planner reuses
+/// token split and reach that memory through row b of the same offset and width (each
+/// core then touches only its own tokens in both). Token split calls whose rows have
+/// different layouts over the same memory (the planner reuses a dead buffer for a
+/// narrower one) are fenced: token b of one is not token b of the other. The memory planner reuses
 /// space, so overlap is checked on offsets, not names. A list that ends in shared work
 /// ends with a barrier. Every value is computed by the same code in the same order as
 /// on one core. With one core the IR is unchanged.
@@ -950,12 +973,12 @@ pub fn plan_cores(mut k: KernelIr) -> Result<KernelIr, String> {
     let plan = |k: &KernelIr, calls: &[Call]| -> Result<Vec<Call>, String> {
         let mut out = Vec::with_capacity(calls.len() * 2);
         let mut in_shared = false;
-        // memory touched since the last barrier, and whether by a token split call
-        let mut reads: Vec<(Mem, bool)> = vec![];
-        let mut writes: Vec<(Mem, bool)> = vec![];
+        // memory touched since the last barrier, with its per token layout when a token
+        // split call touched it through row b
+        let mut reads: Vec<Access> = vec![];
+        let mut writes: Vec<Access> = vec![];
         for c in calls {
             let mut c = c.clone();
-            let mem = |idx: &[usize]| -> Vec<Mem> { idx.iter().filter_map(|&i| c.args.get(i).and_then(|a| arg_mem(k, a))).collect() };
             let split = if c.kernel.starts_with("k_matmul_") {
                 let (rows_arg, cols_arg, wplanes) = matmul_layout(c.kernel)?;
                 let int = |i: usize| match c.args.get(i) {
@@ -990,16 +1013,19 @@ pub fn plan_cores(mut k: KernelIr) -> Result<KernelIr, String> {
             };
             let tok = split.kind == SplitKind::Tokens;
             let wi = written_args(c.kernel);
-            let all: Vec<usize> = (0..c.args.len()).collect();
-            let (r, w) = (mem(&all), mem(wi));
-            let clash = |a: &[Mem], b: &[(Mem, bool)]| b.iter().any(|(m, t)| !(tok && *t) && overlaps(a, std::slice::from_ref(m)));
+            let acc = |idx: &mut dyn Iterator<Item = usize>| -> Vec<Access> {
+                idx.filter_map(|i| c.args.get(i).and_then(|a| arg_access(k, a)))
+                    .map(|(m, t)| (m, if tok { t } else { None }))
+                    .collect()
+            };
+            let (r, w) = (acc(&mut (0..c.args.len())), acc(&mut wi.iter().copied()));
             if !in_shared || clash(&r, &writes) || clash(&w, &writes) || clash(&w, &reads) {
                 out.push(barrier());
                 reads.clear();
                 writes.clear();
             }
-            reads.extend(r.into_iter().map(|m| (m, tok)));
-            writes.extend(w.into_iter().map(|m| (m, tok)));
+            reads.extend(r);
+            writes.extend(w);
             c.split = Some(split);
             in_shared = true;
             out.push(c);
@@ -1312,6 +1338,23 @@ mod tests {
         LowerCfg { isa, cores: 1, ubatch: 4, align: 64 }
     }
 
+    /// tiny with a feed-forward of 256 (one K-quant block) and ffn_down in Q4_K, so the
+    /// gated activation is quantized to Q8_K (values, sums and scales) before it.
+    fn ffn_q4k(mut m: Model) -> Model {
+        m.hp.ff = 256;
+        for w in &mut m.weights {
+            match w.key.as_str() {
+                "ffn_gate" | "ffn_up" => w.dims = vec![64, 256],
+                "ffn_down" => {
+                    w.dims = vec![256, 64];
+                    w.ty = GgmlType::Q4K;
+                }
+                _ => {}
+            }
+        }
+        m
+    }
+
     fn full(m: Model, isa: Isa) -> KernelIr {
         plan_weights(plan_memory(lower(&run_all(m).unwrap(), &cfg(isa)).unwrap()).unwrap()).unwrap()
     }
@@ -1506,7 +1549,7 @@ mod tests {
     #[test]
     fn plan_cores_splits_matmuls_and_fences_dependencies() {
         for isa in [Isa::Generic, Isa::Neon] {
-            for m in [q8(tiny(true)), tiny(false)] {
+            for m in [q8(tiny(true)), tiny(false), ffn_q4k(tiny(false))] {
                 let mut c = cfg(isa);
                 c.cores = 4;
                 let k = plan_cores(plan_memory(lower(&run_all(m).unwrap(), &c).unwrap()).unwrap()).unwrap();
@@ -1538,17 +1581,19 @@ mod tests {
                             assert_eq!(s.kind, SplitKind::Rows, "every matmul is split by rows");
                         }
                         // no call of a run touches memory another call of the run writes,
-                        // unless both are token split
-                        let mem = |c: &Call, w: bool| -> Vec<Mem> {
+                        // except where both are token split and use the same rows of the
+                        // same buffer region (token b of one is token b of the other)
+                        let acc = |c: &Call, w: bool| -> Vec<Access> {
                             let wi = written_args(c.kernel);
-                            (0..c.args.len()).filter(|i| !w || wi.contains(i)).filter_map(|i| arg_mem(&k, &c.args[i])).collect()
+                            let tok = c.split.as_ref().is_some_and(|s| s.kind == SplitKind::Tokens);
+                            (0..c.args.len())
+                                .filter(|i| !w || wi.contains(i))
+                                .filter_map(|i| arg_access(&k, &c.args[i]).map(|(m, t)| (m, if tok { t } else { None })))
+                                .collect()
                         };
                         for g in &group {
-                            let both_tok = s.kind == SplitKind::Tokens && g.split.as_ref().unwrap().kind == SplitKind::Tokens;
-                            if !both_tok {
-                                assert!(!overlaps(&mem(c, true), &mem(g, false)), "write after read in a run: {} after {}", c.kernel, g.kernel);
-                                assert!(!overlaps(&mem(c, false), &mem(g, true)), "read after write in a run: {} after {}", c.kernel, g.kernel);
-                            }
+                            assert!(!clash(&acc(c, true), &acc(g, false)), "write after read in a run: {} after {}", c.kernel, g.kernel);
+                            assert!(!clash(&acc(c, false), &acc(g, true)), "read after write in a run: {} after {}", c.kernel, g.kernel);
                         }
                         in_shared = true;
                         group.push(c);

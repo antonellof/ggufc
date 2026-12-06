@@ -2,7 +2,7 @@
 portable C kernels of SmolLM2-135M (Q8_0 and Q4_K_M), run the unchanged gate (compare.py through
 ggufc verify) against the 32-prompt references, and record which criteria fire.
 
-usage: python3 tests/parity/faults.py   (after cargo build --release and ref32.sh for smollm2)
+usage: python3 tests/parity/faults.py [fault ...]   (after cargo build --release and ref32.sh for smollm2)
 Writes tests/parity/results/faults-smollm2.json. Each fault is a one-line text change of
 kernels_generic.c in a fresh generated directory; "none" is the unchanged build and
 "benign" a pure rounding change (softmax sum in float instead of double), which a good gate
@@ -76,11 +76,15 @@ def run(quant, name, edits):
 
 
 def main():
-    res = [run(q, n, e) for q, fs in FAULTS.items() for n, e in fs.items()]
+    """python faults.py [fault name ...]"""
+    # with fault names as arguments, rerun only those and update them in the result file
+    only = set(sys.argv[1:])
+    dst = ROOT / "tests/parity/results/faults-smollm2.json"
+    old = {(r["quant"], r["fault"]): r for r in json.loads(dst.read_text())["results"]} if only else {}
+    res = [run(q, n, e) if not only or n in only else old[(q, n)] for q, fs in FAULTS.items() for n, e in fs.items()]
     git = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     doc = {"model": "smollm2-135m-instruct", "target": "host-generic", "ggufc_git": git,
            "references": "tests/parity/out/p32/smollm2 (ref32.sh, llama.cpp b12952)", "results": res}
-    dst = ROOT / "tests/parity/results/faults-smollm2.json"
     dst.write_text(json.dumps(doc, indent=1) + "\n")
     print(dst)
 
