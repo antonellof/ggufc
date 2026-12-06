@@ -301,7 +301,7 @@ ggufc convert vjev-0.8b-q8_0.gguf --mmproj mmproj-vjev-0.8b-q8_0.gguf --decide v
   --image-size 256x256 --target targets/qemu-virt-3g.toml --cores 6 --ctx 512 -o out/drive
 tests/drive/drive.sh out/drive        # recorded drive (image vs hosted, bit for bit), then real time drives</code></pre>
       <p>The library: <code>m_decide_frame</code> runs the vision tower and the image once, then <code>m_decide_noul</code> answers each question from the saved state. For control there are two loops: a decider on the model's cores (<code>m_tick_step</code>) and a fixed-rate reflex loop on another core that posts frames and reads answers (<code>m_tick_post</code>, <code>m_tick_read</code>) and never waits for the model. The driving simulator in <code>tests/drive</code> talks to the hosted program (<code>model -J</code>) and to the kernel image (boot argument <code>drive=</code>) over the same line protocol.</p>
-      <p>One decision (frame and 6 questions, 6 cores, hosted): 0.35 s at 256×256, 0.57 s at 384×384, 0.98 s at 512×512. Full numbers and limits: <a href="https://github.com/antonellof/ggufc#vision-and-real-time-decisions">README</a>.</p>
+      <p>One decision (frame and 6 questions, 6 cores, hosted): 0.35 s at 256×256, 0.57 s at 384×384, 0.98 s at 512×512. Full numbers and limits: <a href="https://github.com/antonellof/ggufc/blob/main/docs/vision.md">README</a>.</p>
     </div>
   </div>
 </section>
