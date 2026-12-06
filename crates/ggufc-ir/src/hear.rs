@@ -219,6 +219,8 @@ pub struct HearIr {
     pub cos: Vec<f32>,
     pub sin: Vec<f32>,
     pub mel_fb: Vec<f32>,
+    /// Cores the encoder runs on (m_hear_encode_on); each has its own scratch rows.
+    pub cores: u32,
     /// Byte offsets of the four tables in weights.bin; set by `plan_weights`.
     pub table_offsets: Option<[u64; 4]>,
 }
@@ -253,8 +255,11 @@ fn mel_filterbank(hp: &HearHp) -> Vec<f32> {
 }
 
 /// Lowering: kernel choice, the length bound, planes and tables.
-pub fn lower(m: HearModel, isa: Isa, max_samples: u32) -> Result<HearIr, String> {
+pub fn lower(m: HearModel, isa: Isa, max_samples: u32, cores: u32) -> Result<HearIr, String> {
     let hp = m.hp;
+    if cores == 0 {
+        return Err("audio encoder: no cores".into());
+    }
     if max_samples < hp.hop {
         return Err(format!("audio encoder: at least {} samples of input are needed", hp.hop));
     }
@@ -303,6 +308,7 @@ pub fn lower(m: HearModel, isa: Isa, max_samples: u32) -> Result<HearIr, String>
         cos,
         sin,
         mel_fb,
+        cores,
         table_offsets: None,
     })
 }
@@ -353,16 +359,16 @@ impl HearIr {
     pub fn state_bytes(&self) -> u64 {
         let h = &self.hp;
         let [(f1, t1), (f2, t2), (f3, t3)] = self.conv_dims();
-        let (ch, d, ff, rows) = (u64::from(h.ch), u64::from(h.dim), u64::from(h.ff), u64::from(self.win_rows));
+        let (ch, d, ff, rows, nc) = (u64::from(h.ch), u64::from(h.dim), u64::from(h.ff), u64::from(self.win_rows), u64::from(self.cores));
+        // per core: frame, power spectrum, maximum, im2col rows, attention scores
         let floats = u64::from(h.n_mel) * u64::from(self.max_frames)
-            + u64::from(h.n_fft)
-            + u64::from(h.n_bin())
+            + nc * (u64::from(h.n_fft) + u64::from(h.n_bin()) + 1)
             + u64::from(h.n_mel) * u64::from(h.chunk)
             + (u64::from(f1) * u64::from(t1) + u64::from(f2) * u64::from(t2) + u64::from(f3) * u64::from(t3)) * ch
-            + self.col_floats()
+            + nc * self.col_floats()
             + u64::from(t3) * u64::from(h.feat())
             + 5 * rows * d
-            + rows
+            + nc * rows
             + rows * ff;
         let bytes = floats * 4 + rows * ff + rows * ff / 32 * 2;
         bytes.div_ceil(4) * 4
@@ -423,7 +429,7 @@ mod tests {
 
     #[test]
     fn tables_and_sizes() {
-        let v = lower(check(tiny(), 32).unwrap(), Isa::Neon, 16000 * 30).unwrap();
+        let v = lower(check(tiny(), 32).unwrap(), Isa::Neon, 16000 * 30, 1).unwrap();
         assert_eq!((v.max_frames, v.max_rows, v.win_rows), (3000, 390, 104));
         assert_eq!((v.matmul_f16, v.matmul_q8), ("k_matmul_f16_neon", "k_matmul_q8_0_auto"));
         assert_eq!((v.hann[0], v.hann[200], v.cos[100], v.sin[100]), (0.0, 1.0, (std::f32::consts::FRAC_PI_2).cos(), 1.0));
@@ -435,6 +441,16 @@ mod tests {
         let q = v.weights.iter().find(|w| w.key == "q").unwrap();
         assert_eq!(q.planes.iter().map(|p| (p.plane, p.bytes)).collect::<Vec<_>>(), vec![(Plane::Q, 64 * 64), (Plane::D, 64 * 2 * 2)]);
         assert!(v.dump().contains("input <= 480000 samples: 3000 frames, 390 rows (104 per window)"));
-        assert!(lower(check(tiny(), 32).unwrap(), Isa::Generic, 100).unwrap_err().contains("at least 160"));
+        assert!(lower(check(tiny(), 32).unwrap(), Isa::Generic, 100, 1).unwrap_err().contains("at least 160"));
+    }
+
+    #[test]
+    fn per_core_scratch() {
+        // each extra core adds a frame, a power spectrum, a maximum, im2col rows and a
+        // row of attention scores (m_hear_encode_on)
+        let one = lower(check(tiny(), 32).unwrap(), Isa::Neon, 16000 * 30, 1).unwrap();
+        let four = lower(check(tiny(), 32).unwrap(), Isa::Neon, 16000 * 30, 4).unwrap();
+        assert_eq!(four.state_bytes() - one.state_bytes(), 3 * 4 * (400 + 201 + 1 + 25 * 9 * 8 + 104));
+        assert!(lower(check(tiny(), 32).unwrap(), Isa::Neon, 16000, 0).unwrap_err().contains("no cores"));
     }
 }

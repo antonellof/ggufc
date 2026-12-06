@@ -17,7 +17,7 @@ const USAGE: &str = "usage:
   ggufc convert <model.gguf> --target <profile.toml> --ctx <n> -o <dir> [--cores <n>] [--dump-ir <pass>]
                 [--mmproj <decoder.gguf> [--voice-chunk <rows>]] [--mmproj <encoder.gguf> [--hear-max-s <s>]]
                 [--voice <tts.gguf> --mmproj <decoder.gguf> [--voice-ctx <n>]]
-                [--hear <asr.gguf> --hear-mmproj <encoder.gguf> [--hear-ctx <n>] [--hear-max-s <s>]]
+                [--hear <asr.gguf> --hear-mmproj <encoder.gguf> [--hear-ctx <n>] [--hear-max-s <s>] [--hear-cores <n>]]
                 [--mmproj <vision.gguf> [--image-size <w>x<h>] [--decide <heads.gguf>]]
       --mmproj adds the speech decoder of a TTS model (Soprano's mmproj GGUF):
       m_voice_* turns the model's hidden states into PCM; --voice-chunk <rows>
@@ -217,7 +217,7 @@ fn opts(args: &[String], with_value: &[&str], bools: &[&str]) -> Result<(Vec<Str
 /// Converts one model; returns the bytes it needs in RAM next to another model (weights,
 /// context, decoder state and the say.c statics), for a chat + voice image.
 fn convert(args: &[String]) -> Result<u64, String> {
-    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix", "--hear-max-s", "--hear", "--hear-mmproj", "--hear-ctx", "--image-size", "--decide"], &[])?;
+    let (pos, o) = opts(args, &["--target", "--ctx", "-o", "--dump-ir", "--cores", "--mmproj", "--voice-chunk", "--voice", "--voice-ctx", "--prefix", "--hear-max-s", "--hear", "--hear-mmproj", "--hear-ctx", "--hear-cores", "--image-size", "--decide"], &[])?;
     let [gguf_path] = pos.as_slice() else { return Err(format!("convert takes one GGUF file\n{USAGE}")) };
     let tpath = o.get("--target").ok_or("convert needs --target")?;
     let ctx: u32 = o.get("--ctx").ok_or("convert needs --ctx")?.parse().map_err(|_| "--ctx must be a positive integer")?;
@@ -310,7 +310,7 @@ fn convert(args: &[String]) -> Result<u64, String> {
             None => HEAR_MAX_S,
         };
         let rate = hm.hp.rate;
-        let h = ggufc_ir::hear::lower(hm, tgt.isa, secs.checked_mul(rate).ok_or("--hear-max-s: too long")?)?;
+        let h = ggufc_ir::hear::lower(hm, tgt.isa, secs.checked_mul(rate).ok_or("--hear-max-s: too long")?, k.cfg.cores)?;
         if dump == Some("hear") {
             print!("{}", h.dump());
             return Ok(0);
@@ -362,7 +362,14 @@ fn convert(args: &[String]) -> Result<u64, String> {
         voice_need = convert(&a)?;
     }
     if let (Some(h), dir) = (hear_sub, &out_dir) {
-        let mut a = vec![h.clone(), "--target".into(), tpath.clone(), "--cores".into(), "1".into(), "--prefix".into(), "asr".into()];
+        let hc = o.get("--hear-cores").cloned().unwrap_or_else(|| "1".into());
+        if hc.parse::<u32>().map_or(true, |n| n == 0) {
+            return Err(format!("--hear-cores {hc}: not a core count"));
+        }
+        if tgt.image.is_some() && hc != "1" {
+            return Err(format!("--hear-cores {hc}: a multicore recognizer is for hosted targets only (target {} builds an image)", tgt.name));
+        }
+        let mut a = vec![h.clone(), "--target".into(), tpath.clone(), "--cores".into(), hc, "--prefix".into(), "asr".into()];
         a.extend(["--ctx".into(), o.get("--hear-ctx").cloned().unwrap_or_else(|| "512".into())]);
         a.extend(["--hear-max-s".into(), o.get("--hear-max-s").cloned().unwrap_or_else(|| HEAR_SUB_MAX_S.to_string())]);
         a.extend(["--mmproj".into(), o["--hear-mmproj"].clone(), "-o".into(), dir.join("hear").to_string_lossy().into_owned()]);

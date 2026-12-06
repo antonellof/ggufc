@@ -30,8 +30,12 @@ void m_init(m_ctx *c) {
 #define M_JOB_CHUNK 1u
 #define M_JOB_HEAD 2u
 #define M_JOB_SEE 3u /* decision heads: the vision tower on every core */
+#define M_JOB_HEAR 4u /* m_hear_encode_on: the audio encoder on every core */
 #ifdef M_DECIDE
 static void d_see_job(m_ctx *c, int core);
+#endif
+#ifdef M_HEAR
+static void h_job(m_ctx *c, int core);
 #endif
 
 static void run_job(m_ctx *c, int core) {
@@ -40,6 +44,10 @@ static void run_job(m_ctx *c, int core) {
 #ifdef M_DECIDE
     } else if (c->sync.kind == M_JOB_SEE) {
         d_see_job(c, core);
+#endif
+#ifdef M_HEAR
+    } else if (c->sync.kind == M_JOB_HEAR) {
+        h_job(c, core);
 #endif
     } else {
         head_row(c, c->sync.row, c->sync.logits, core);

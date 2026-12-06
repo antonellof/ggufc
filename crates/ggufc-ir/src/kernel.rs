@@ -1149,6 +1149,9 @@ pub fn add_hear(mut k: KernelIr, h: crate::hear::HearIr) -> Result<KernelIr, Str
     if k.voice.is_some() {
         return Err("a model with a speech decoder cannot also have an audio encoder".into());
     }
+    if h.cores != k.cfg.cores {
+        return Err(format!("audio encoder lowered for {} cores, the model runs on {}", h.cores, k.cfg.cores));
+    }
     k.hear = Some(h);
     Ok(k)
 }
@@ -1197,6 +1200,8 @@ impl KernelIr {
             (4, self.kv.bytes / 2),
             (4, conv),
             (4, state),
+            // m_hear_encode_on's job: three pointers and two int32_t (multicore)
+            if self.hear.is_some() && self.cfg.cores > 1 { (8, 32) } else { (1, 0) },
             // decision heads: snapshot (pos, rpos, valid, DeltaNet states), question ids,
             // head rows, question text
             if self.decide.is_some() && self.cfg.cores > 1 { (8, 16) } else { (1, 0) },

@@ -28,7 +28,7 @@ int listen_text(const float *pcm, int n, char *text, int max) {
     listen_gen = 0;
     if (!pcm || !text || max < 1) return M_ERR_ARG;
     text[0] = 0;
-    const int rows = m_hear_encode(&listen_hear, pcm, n, listen_embd);
+    const int rows = m_hear_encode_on(&listen_ctx, &listen_hear, pcm, n, listen_embd);
     if (rows < 0) return rows;
     if (listen_prefix(M_ROLE_SYSTEM, p, &np) || listen_prefix(M_ROLE_END, p, &np) || listen_prefix(M_ROLE_USER, p, &np) || np + 1 > 32) return M_ERR_ARG;
     p[np++] = M_TOK_AUDIO_START;
@@ -64,6 +64,14 @@ int listen_text(const float *pcm, int n, char *text, int max) {
         len = i;
     }
     return len;
+}
+
+void listen_worker(int core) {
+#if M_CORES > 1
+    m_worker(&listen_ctx, core);
+#else
+    (void)core;
+#endif
 }
 
 int listen_ids(const int32_t **ids) {
