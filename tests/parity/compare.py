@@ -171,13 +171,21 @@ def main() -> int:
     ap.add_argument("--calib", help="reference tag of the calibration configuration (default <tag>_norepack)")
     ap.add_argument("--noise", help="reference tag for llama.cpp self agreement (default <tag>_alt)")
     ap.add_argument("--ref", default=str(HERE / "out"))
-    ap.add_argument("--work", default=str(HERE / "out" / "work"))
+    ap.add_argument("--work", help="directory for the build's logits (default: a fresh temporary directory, "
+                    "so concurrent runs never share files)")
     ap.add_argument("--json", help="write the summary here")
     a = ap.parse_args()
 
     ref = pathlib.Path(a.ref) / a.tag
-    work = pathlib.Path(a.work) / a.tag
-    work.mkdir(parents=True, exist_ok=True)
+    if a.work:
+        work = pathlib.Path(a.work) / a.tag
+        work.mkdir(parents=True, exist_ok=True)
+    else:
+        import atexit
+        import shutil
+        import tempfile
+        work = pathlib.Path(tempfile.mkdtemp(prefix=f"ggufc-verify-{a.tag}-"))
+        atexit.register(shutil.rmtree, work, ignore_errors=True)
     metas = sorted(ref.glob("p*.meta.json"))
     if not metas:
         sys.exit(f"no reference data in {ref}, run ref_logits.py first")

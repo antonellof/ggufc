@@ -1,0 +1,94 @@
+{
+ "utterances": [
+  {
+   "prompt": "p00",
+   "frames": 43,
+   "samples": 86016,
+   "same_length": true,
+   "snr_ggufc": 56.87672645892248,
+   "snr_llama": 60.076313958814865,
+   "max_abs_ggufc": 0.003564789891242981,
+   "max_abs_llama": 0.0023869723081588745,
+   "max_abs_ggufc_vs_llama": 0.0011778175830841064
+  },
+  {
+   "prompt": "p01",
+   "frames": 42,
+   "samples": 83968,
+   "same_length": true,
+   "snr_ggufc": 59.09885988051445,
+   "snr_llama": 54.48504331422953,
+   "max_abs_ggufc": 0.002042904496192932,
+   "max_abs_llama": 0.003955494612455368,
+   "max_abs_ggufc_vs_llama": 0.0022354768589138985
+  },
+  {
+   "prompt": "p02",
+   "frames": 39,
+   "samples": 77824,
+   "same_length": true,
+   "snr_ggufc": 61.63650918909152,
+   "snr_llama": 56.49732942415683,
+   "max_abs_ggufc": 0.0013383366167545319,
+   "max_abs_llama": 0.0026505589485168457,
+   "max_abs_ggufc_vs_llama": 0.0013551115989685059
+  },
+  {
+   "prompt": "p03",
+   "frames": 56,
+   "samples": 112640,
+   "same_length": true,
+   "snr_ggufc": 52.45657025476187,
+   "snr_llama": 63.85588782248022,
+   "max_abs_ggufc": 0.004395321011543274,
+   "max_abs_llama": 0.0009711235761642456,
+   "max_abs_ggufc_vs_llama": 0.00345437228679657
+  },
+  {
+   "prompt": "p04",
+   "frames": 46,
+   "samples": 92160,
+   "same_length": true,
+   "snr_ggufc": 64.16809739219248,
+   "snr_llama": 62.897818183013634,
+   "max_abs_ggufc": 0.0008021891117095947,
+   "max_abs_llama": 0.0008623525500297546,
+   "max_abs_ggufc_vs_llama": 0.001081228256225586
+  },
+  {
+   "prompt": "p05",
+   "frames": 50,
+   "samples": 100352,
+   "same_length": true,
+   "snr_ggufc": 64.2980369368748,
+   "snr_llama": 66.2326988478108,
+   "max_abs_ggufc": 0.0009495168924331665,
+   "max_abs_llama": 0.00046031177043914795,
+   "max_abs_ggufc_vs_llama": 0.0009909141808748245
+  },
+  {
+   "prompt": "p06",
+   "frames": 40,
+   "samples": 79872,
+   "same_length": true,
+   "snr_ggufc": 58.04492251802324,
+   "snr_llama": 60.964737862882544,
+   "max_abs_ggufc": 0.0018847689498215914,
+   "max_abs_llama": 0.0010490166023373604,
+   "max_abs_ggufc_vs_llama": 0.0008564991876482964
+  },
+  {
+   "prompt": "p07",
+   "frames": 66,
+   "samples": 133120,
+   "same_length": true,
+   "snr_ggufc": 65.87380416214174,
+   "snr_llama": 66.42887316816125,
+   "max_abs_ggufc": 0.0008497834205627441,
+   "max_abs_llama": 0.0007773265242576599,
+   "max_abs_ggufc_vs_llama": 0.00033170729875564575
+  }
+ ],
+ "wilcoxon_p": 0.37109375,
+ "pass": true
+}

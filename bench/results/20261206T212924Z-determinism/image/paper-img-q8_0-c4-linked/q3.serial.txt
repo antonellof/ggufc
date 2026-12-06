@@ -1,0 +1,5 @@
+ggufc image: 94891072 bytes model RAM, MMU on after 0.108 ms, 4 cores up after 0.254 ms
+The sky appears blue because the Earth's atmosphere scatters sunlight in all directions, including blue light, which is scattered more than other colors by large molecules like water droplets in clouds. This scattering effect is known as Rayleigh scattering. As a result, blue light is scattered in all directions, while other colors, such as
+ids: 504 6376 4541 4461 975 260 2591 506 5264 806 42154 8118 281 511 8939 28 1285 4461 1420 28 527 314 13490 540 670 550 4683 411 1507 6756 702 913 22198 281 10695 30 669 24484 977 314 1343 347 13739 43464 24484 30 1032 253 966 28 4461 1420 314 13490 281 511 8939 28 979 550 4683 28 715 347
+logits_crc32: 68074fd7
+{"platform": "image", "n_prompt": 40, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.053, "mmu_on_ms": 0.108, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.254, "prefill_ms": 14.799, "first_token_ms_since_entry": 15.313, "decode_tok_s": 432.668, "ram_bytes": 94891072, "stack_used_bytes": 125232, "image_bytes": 249561088}

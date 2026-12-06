@@ -1,0 +1,9 @@
+PASS generic cores=1 runs=24 logits_crc32: 8c2ee6c0
+PASS generic cores=2 runs=24 logits_crc32: 8c2ee6c0
+PASS generic cores=3 runs=24 logits_crc32: 8c2ee6c0
+PASS generic cores=4 runs=24 logits_crc32: 8c2ee6c0
+PASS neon cores=1 runs=24 logits_crc32: 5dd1a506
+PASS neon cores=2 runs=24 logits_crc32: 5dd1a506
+PASS neon cores=3 runs=24 logits_crc32: 5dd1a506
+PASS neon cores=4 runs=24 logits_crc32: 5dd1a506
+multicore exit 0

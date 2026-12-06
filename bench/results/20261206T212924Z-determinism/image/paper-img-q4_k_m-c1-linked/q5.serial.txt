@@ -1,0 +1,5 @@
+ggufc image: 94894088 bytes model RAM, MMU on after 0.115 ms, 1 core
+A spider has 8 legs, as it has a segmented body with a segmented head and a segmented body with legs.
+ids: 49 16198 553 216 40 7225 28 347 357 553 253 43991 1248 351 253 43991 1680 284 253 43991 1248 351 7225 30 2
+logits_crc32: 7fb120eb
+{"platform": "image", "n_prompt": 38, "n_gen": 25, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.043, "mmu_on_ms": 0.115, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 65.677, "first_token_ms_since_entry": 66.018, "decode_tok_s": 239.230, "ram_bytes": 94894088, "stack_used_bytes": 126568, "image_bytes": 205520896}

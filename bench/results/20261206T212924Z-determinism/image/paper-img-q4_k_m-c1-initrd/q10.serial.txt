@@ -1,0 +1,5 @@
+ggufc image: 94894088 bytes model RAM, MMU on after 0.111 ms, 1 core
+In the play Romeo and Juliet, two young lovers, Romeo and Juliet, meet at a masquerade ball in a small town in Verona, Italy. They are forbidden from meeting by the Friar Lawrence, who creates a poison that will kill them if they do not marry. Romeo and Juliet are forbidden from meeting
+ids: 788 260 1238 30493 284 29117 28 827 1805 21486 28 30493 284 29117 28 2220 418 253 11271 17772 903 4405 281 253 1165 3102 281 7995 6856 28 7158 30 1069 359 20890 429 4751 411 260 35532 280 15161 28 617 5593 253 8018 338 523 5619 601 585 502 536 441 17690 30 30493 284 29117 359 20890 429 4751
+logits_crc32: a748cae1
+{"platform": "image", "n_prompt": 43, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.042, "mmu_on_ms": 0.111, "weights": "initrd", "weights_checked_ms": 15.563, "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 63.628, "first_token_ms_since_entry": 79.389, "decode_tok_s": 236.017, "ram_bytes": 94894088, "stack_used_bytes": 126616, "image_bytes": 98566144}

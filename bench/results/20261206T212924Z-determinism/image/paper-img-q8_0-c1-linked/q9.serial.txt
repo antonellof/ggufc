@@ -1,0 +1,9 @@
+ggufc image: 94891016 bytes model RAM, MMU on after 0.119 ms, 1 core
+Here are three uses of copper:
+
+1. **Copper is used in the production of electricity**: Copper is a key component in the production of electricity, as it is used in the production of copper wire, which is used to transmit electricity.
+
+2. **Copper is used in the production of cookware**:
+ids: 4590 359 1296 2925 282 8548 42 1116 33 30 1903 36879 456 314 804 281 260 2262 282 4866 4253 26031 314 253 1646 5077 281 260 2262 282 4866 28 347 357 314 804 281 260 2262 282 8548 6192 28 527 314 804 288 9327 4866 30 1116 34 30 1903 36879 456 314 804 281 260 2262 282 46797 4253
+logits_crc32: 68eef939
+{"platform": "image", "n_prompt": 36, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.042, "mmu_on_ms": 0.119, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 42.619, "first_token_ms_since_entry": 42.956, "decode_tok_s": 326.615, "ram_bytes": 94891016, "stack_used_bytes": 125336, "image_bytes": 245366784}

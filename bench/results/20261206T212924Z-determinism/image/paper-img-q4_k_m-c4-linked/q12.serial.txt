@@ -1,0 +1,5 @@
+ggufc image: 94894144 bytes model RAM, MMU on after 0.120 ms, 4 cores up after 0.269 ms
+The sky blue is a result of the interaction of ultraviolet light from the sun with the blue pigment in the Earth's atmosphere. The blue pigment in the Earth's atmosphere is a type of blue pigment called a blue pigment, which is composed of oxygen atoms. When sunlight enters the Earth's atmosphere, it encounters the blue pigment
+ids: 504 6376 4461 314 253 966 282 260 6019 282 20298 1420 429 260 2388 351 260 4461 20864 281 260 2591 506 5264 30 378 4461 20864 281 260 2591 506 5264 314 253 1502 282 4461 20864 1217 253 4461 20864 28 527 314 8168 282 4983 9288 30 1550 8118 13351 260 2591 506 5264 28 357 13242 260 4461 20864
+logits_crc32: 10f93327
+{"platform": "image", "n_prompt": 36, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.047, "mmu_on_ms": 0.120, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.269, "prefill_ms": 18.054, "first_token_ms_since_entry": 18.573, "decode_tok_s": 425.415, "ram_bytes": 94894144, "stack_used_bytes": 125680, "image_bytes": 209715200}

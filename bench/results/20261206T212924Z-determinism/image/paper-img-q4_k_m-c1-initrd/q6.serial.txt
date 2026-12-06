@@ -1,0 +1,5 @@
+ggufc image: 94894088 bytes model RAM, MMU on after 0.122 ms, 1 core
+Je suis désolé à la vie et je voudrais que cette vue est désolée.
+ids: 46719 393 271 32564 4806 2756 25782 2618 386 519 1482 16718 386 3232 22540 10168 265 7103 386 546 1264 32564 4806 20174 30 2
+logits_crc32: 10888081
+{"platform": "image", "n_prompt": 41, "n_gen": 26, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.044, "mmu_on_ms": 0.122, "weights": "initrd", "weights_checked_ms": 15.631, "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 61.372, "first_token_ms_since_entry": 77.218, "decode_tok_s": 239.287, "ram_bytes": 94894088, "stack_used_bytes": 126576, "image_bytes": 98566144}

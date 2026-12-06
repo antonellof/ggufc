@@ -1,0 +1,10 @@
+Sure, here's a simple recipe for pasta with tomato sauce:
+
+Ingredients:
+- 2 cups of fresh or canned tomato
+- 1/2 cup of olive oil
+- 1/2 cup of grated Parmesan cheese
+- 1/2 cup of fresh basil leaves
+-
+ids: 34355 28 1535 506 253 2232 11594 327 19904 351 17048 14124 42 198 198 45394 42 198 29 216 34 12382 282 3961 355 25690 17048 198 29 216 33 31 34 7118 282 13359 2664 198 29 216 33 31 34 7118 282 1665 483 377 994 43109 10421 198 29 216 33 31 34 7118 282 3961 24571 3711 198 29
+logits_crc32: bd494a77

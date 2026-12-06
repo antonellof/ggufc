@@ -1,0 +1,8 @@
+ggufc image: 94894144 bytes model RAM, MMU on after 0.119 ms, 4 cores up after 15.609 ms
+The ocean's calm,
+A tranquil calm,
+A gentle breeze,
+A soothing serenade.
+ids: 504 5065 506 9071 28 198 49 39336 9071 28 198 49 9154 29999 28 198 49 27505 44635 903 30 2
+logits_crc32: 204aa6be
+{"platform": "image", "n_prompt": 38, "n_gen": 22, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.047, "mmu_on_ms": 0.119, "weights": "initrd", "weights_checked_ms": 15.481, "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 15.609, "prefill_ms": 15.447, "first_token_ms_since_entry": 31.318, "decode_tok_s": 424.172, "ram_bytes": 94894144, "stack_used_bytes": 125824, "image_bytes": 102760448}

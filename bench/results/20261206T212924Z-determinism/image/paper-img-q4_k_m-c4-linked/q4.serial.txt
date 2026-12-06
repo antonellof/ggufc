@@ -1,0 +1,13 @@
+ggufc image: 94894144 bytes model RAM, MMU on after 0.127 ms, 4 cores up after 0.276 ms
+Sure, here's a simple recipe for pasta with tomato sauce:
+
+Ingredients:
+- 1 pound spaghetti
+- 1/2 cup tomato sauce
+- 1/2 cup grated Parmesan cheese
+- 1/2 teaspoon salt
+- 1/2 teaspoon pepper
+-
+ids: 34355 28 1535 506 253 2232 11594 327 19904 351 17048 14124 42 198 198 45394 42 198 29 216 33 16776 574 41247 198 29 216 33 31 34 7118 17048 14124 198 29 216 33 31 34 7118 1665 483 377 994 43109 10421 198 29 216 33 31 34 22382 5420 198 29 216 33 31 34 22382 13874 198 29
+logits_crc32: 96312c9a
+{"platform": "image", "n_prompt": 41, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.047, "mmu_on_ms": 0.127, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 4, "cores_up_ms": 0.276, "prefill_ms": 20.248, "first_token_ms_since_entry": 20.785, "decode_tok_s": 424.980, "ram_bytes": 94894144, "stack_used_bytes": 125680, "image_bytes": 209715200}

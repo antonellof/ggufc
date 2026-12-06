@@ -1,0 +1,9 @@
+ggufc image: 94894088 bytes model RAM, MMU on after 0.111 ms, 1 core
+For learning a new language, here are a few tips:
+
+1. **Start with the basics**: Begin with the basics, such as vocabulary, grammar, and pronunciation.
+
+2. **Use a language learning app**: Apps like Duolingo, Babbel, or Rosetta Stone can help you learn new languages faster
+ids: 2193 1380 253 725 1789 28 1535 359 253 1443 5608 42 1116 33 30 1903 11117 351 260 10152 4253 12092 351 260 10152 28 715 347 8374 28 10560 28 284 17380 30 1116 34 30 1903 9801 253 1789 1380 566 4253 35442 702 13300 308 30642 28 8086 9150 28 355 45078 12662 416 724 346 835 725 4575 5331
+logits_crc32: 388bfbf9
+{"platform": "image", "n_prompt": 41, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.043, "mmu_on_ms": 0.111, "weights": "initrd", "weights_checked_ms": 15.758, "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 61.282, "first_token_ms_since_entry": 77.268, "decode_tok_s": 235.452, "ram_bytes": 94894088, "stack_used_bytes": 126576, "image_bytes": 98566144}

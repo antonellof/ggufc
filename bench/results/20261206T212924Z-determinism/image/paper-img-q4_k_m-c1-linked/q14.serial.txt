@@ -1,0 +1,7 @@
+ggufc image: 94894088 bytes model RAM, MMU on after 0.109 ms, 1 core
+A virus and a bacterium are two distinct types of microorganisms that are often confused with each other due to their similar appearance and behavior. However, there is a key difference between them.
+
+A virus is a non-living, non-living particle that is not capable of reproducing on its own. It is a tiny
+ids: 49 3329 284 253 22596 359 827 4073 1995 282 15927 338 359 1129 11327 351 971 550 1568 288 480 1887 5796 284 2555 30 1423 28 665 314 253 1646 3193 826 601 30 198 198 49 3329 314 253 1603 29 23209 28 1603 29 23209 10513 338 314 441 5181 282 35521 335 624 1038 30 657 314 253 5383
+logits_crc32: d8ba7ab6
+{"platform": "image", "n_prompt": 41, "n_gen": 64, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.141, "mmu_on_ms": 0.109, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 70.706, "first_token_ms_since_entry": 71.048, "decode_tok_s": 236.898, "ram_bytes": 94894088, "stack_used_bytes": 126528, "image_bytes": 205520896}

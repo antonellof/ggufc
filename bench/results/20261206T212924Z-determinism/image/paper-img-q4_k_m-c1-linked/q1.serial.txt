@@ -1,0 +1,5 @@
+ggufc image: 94894088 bytes model RAM, MMU on after 0.110 ms, 1 core
+The capital of France is Paris.
+ids: 504 3575 282 4649 314 7042 30 2
+logits_crc32: 60c5325c
+{"platform": "image", "n_prompt": 37, "n_gen": 8, "counter_hz": 24000000, "entry_ms_since_counter_start": 0.046, "mmu_on_ms": 0.110, "weights": "linked", "main_mpidr": "0x0000000000000000", "cores": 1, "prefill_ms": 64.343, "first_token_ms_since_entry": 64.671, "decode_tok_s": 234.483, "ram_bytes": 94894088, "stack_used_bytes": 126528, "image_bytes": 205520896}
