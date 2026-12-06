@@ -10,7 +10,7 @@ Max logit difference on every position of 32 prompts, gate 1e-3: SmolLM2 6.9e-5 
 
 ## Quantized builds
 
-llama.cpp does not agree with itself across its own valid kernel configurations. Its default (R: weight repacking on, flash attention off) and the configuration with both choices flipped (N: repacking off, flash attention on) pick different top tokens at 2 to 2.6% of positions, because of rounding alone. So a quantized build cannot be expected to match R exactly. Instead it must disagree with R no more than N does, position by position, teacher forced on the same tokens:
+llama.cpp does not agree with itself across its own valid kernel configurations. Its default (R: weight repacking on, flash attention off) and the configuration with both choices flipped (N: repacking off, flash attention on) pick different top tokens at 0.7 to 2.6% of generated positions, because of rounding alone. So a quantized build cannot be expected to match R exactly. Instead it must disagree with R no more than N does, position by position, teacher forced on the same tokens:
 
 1. It must not change R's top token significantly more often than N does (one-sided exact McNemar test, p ≥ 0.05).
 2. Its changes must not happen at larger top1-top2 margins than N's (one-sided Mann-Whitney test, p ≥ 0.05).

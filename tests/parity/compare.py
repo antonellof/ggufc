@@ -68,8 +68,52 @@ def second_config_top1(ref: pathlib.Path, other: pathlib.Path, metas) -> np.ndar
         n_prompt = json.load(open(mp))["n_prompt"]
         if (ref / f"{stem}.ids").read_text() != (other / f"{stem}.ids").read_text():
             sys.exit(f"{other}/{stem}.ids differs from {ref}: regenerate it with --force-from")
-        out.append(np.load(other / f"{stem}.logits.npy").argmax(axis=1)[n_prompt - 1: -1])
+        t1 = other / f"{stem}.top1.npy"  # ref_logits.py --top1-only
+        top1 = np.load(t1) if t1.exists() else np.load(other / f"{stem}.logits.npy").argmax(axis=1)
+        out.append(top1[n_prompt - 1: -1])
     return np.concatenate(out)
+
+
+def sign_flip_p(d: np.ndarray) -> float:
+    """Prompt-level version of criterion 1, exact: d[i] = b_i - c_i for prompt i. If the
+    build and N are exchangeable, each prompt's difference is as likely to be -d[i] as
+    d[i] whatever the dependence between positions within the prompt; p = P(sum of
+    s_i d_i >= sum d_i) over the 2^n sign vectors, by convolution of integer sums."""
+    obs = int(d.sum())
+    d = np.abs(d.astype(np.int64))
+    total = int(d.sum())
+    dist = np.zeros(2 * total + 1)  # index: sum + total
+    dist[total] = 1.0
+    for v in d:
+        if v:
+            dist = 0.5 * (np.roll(dist, int(v)) + np.roll(dist, -int(v)))
+    return float(dist[total + obs:].sum())
+
+
+def ratio_upper(b: int, c: int, conf: float = 0.95) -> float:
+    """One sided upper confidence bound on the flip rate ratio rate_build / rate_N from
+    b and c, conditional on b + c (Clopper-Pearson for pi = b / (b + c), ratio =
+    pi / (1 - pi)); assumes independent positions. inf when c is 0."""
+    from math import comb
+    n = b + c
+    if c == 0:
+        return float("inf")
+    cdf = lambda pi: sum(comb(n, i) * pi ** i * (1 - pi) ** (n - i) for i in range(b + 1))
+    lo, hi = b / n, 1.0
+    for _ in range(100):  # P(X <= b; pi_u) = 1 - conf
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if cdf(mid) > 1 - conf else (lo, mid)
+    return hi / (1 - hi)
+
+
+def ratio_upper_cluster(bi: np.ndarray, ci: np.ndarray, conf: float = 0.95, reps: int = 20000) -> float:
+    """The same bound by a prompt-level bootstrap (resample prompts, ratio of sums, the
+    conf quantile; fixed seed, so the result is reproducible)."""
+    rng = np.random.default_rng(12345)
+    idx = rng.integers(0, len(bi), size=(reps, len(bi)))
+    sb, sc = bi[idx].sum(axis=1), ci[idx].sum(axis=1)
+    r = np.where(sc > 0, sb / np.maximum(sc, 1), np.inf)
+    return float(np.quantile(r, conf))
 
 
 def mcnemar_one_sided(b: int, c: int) -> float:
@@ -200,6 +244,16 @@ def main() -> int:
         only_build = int(((b_ != r_) & (nb == r_)).sum())
         only_n = int(((nb != r_) & (b_ == r_)).sum())
         p = mcnemar_one_sided(only_build, only_n)
+        # reported, not part of the gate: criterion 1 with prompts as the unit (positions
+        # within a prompt are not independent), and how much more often the build could
+        # flip than N at 95% confidence
+        cut = np.cumsum([0] + [len(v) for v in all_ref_gen])
+        bi = np.array([int(((b_[i:j] != r_[i:j]) & (nb[i:j] == r_[i:j])).sum()) for i, j in zip(cut[:-1], cut[1:])])
+        ci = np.array([int(((nb[i:j] != r_[i:j]) & (b_[i:j] == r_[i:j])).sum()) for i, j in zip(cut[:-1], cut[1:])])
+        summary.update({"flips_only_build_per_prompt": bi.tolist(), "flips_only_llama_per_prompt": ci.tolist(),
+                        "sign_flip_p_prompts": sign_flip_p(bi - ci),
+                        "flip_ratio_upper95": ratio_upper(only_build, only_n),
+                        "flip_ratio_upper95_prompts": ratio_upper_cluster(bi, ci)})
         mb, mn = margin[b_ != r_], margin[nb != r_]
         pm = mann_whitney_greater(mb, mn)
         med = lambda v: float(np.median(v)) if len(v) else 0.0

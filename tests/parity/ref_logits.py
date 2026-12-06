@@ -35,6 +35,9 @@ def main() -> int:
     ap.add_argument("--harness", default=str(HERE / "llama_logits"))
     ap.add_argument("--force-from", help="teacher force the token ids of this reference tag")
     ap.add_argument("--hidden", action="store_true", help="also save the final normalized hidden states (<stem>.hidden.npy)")
+    ap.add_argument("--top1-only", action="store_true",
+                    help="save only the argmax of every position (<stem>.top1.npy), not the logits; enough for a "
+                         "second configuration, which the gate compares by top-1 only")
     a = ap.parse_args()
 
     out = pathlib.Path(a.out) / a.tag
@@ -60,7 +63,10 @@ def main() -> int:
         logits = np.fromfile(f"{stem}.logits", dtype="<f4").reshape(-1, n_vocab)
         assert toks.shape[0] == n_prompt + n_gen == logits.shape[0]
         np.save(f"{stem}.tokens.npy", toks)
-        np.save(f"{stem}.logits.npy", logits)
+        if a.top1_only:
+            np.save(f"{stem}.top1.npy", logits.argmax(axis=1).astype("<i4"))
+        else:
+            np.save(f"{stem}.logits.npy", logits)
         if a.hidden:
             hidden = np.fromfile(f"{stem}.hidden", dtype="<f4").reshape(n_prompt + n_gen, -1)
             np.save(f"{stem}.hidden.npy", hidden)

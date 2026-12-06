@@ -13,6 +13,8 @@
 #   ENGINE_NAME  name in the result file (default ggufc)
 #   ENGINE_INFO  free text: target, compiler, flags (recorded in the result file)
 #   ENGINE_LIB   object file whose __text is the model library alone (optional)
+#   LLAMA_EXTRA  extra llama-completion options, e.g. --no-repack (recorded in the command
+#                and in the result file name)
 #
 # Per engine and run (runs interleaved, one discarded warm-up run per engine first):
 #   full run   prompt + 128 greedy tokens: prefill tok/s, decode tok/s, peak RSS
@@ -56,6 +58,10 @@ N_PROMPT=$(wc -l < "$WORK/prompt.ids" | tr -d ' ')
 
 LLAMA_ARGS=(-m "$MODEL" -f "$WORK/prompt.txt" -c $CTX -t $THREADS -tb $THREADS --temp 0 -no-cnv
             -ctk f32 -ctv f32 -fa off --no-warmup --ignore-eos -ngl 0 --no-display-prompt)
+LLAMA_EXTRA=${LLAMA_EXTRA:-}
+# shellcheck disable=SC2206
+[ -z "$LLAMA_EXTRA" ] || LLAMA_ARGS+=($LLAMA_EXTRA)
+LSUFFIX=$(printf '%s' "$LLAMA_EXTRA" | tr -c 'a-z0-9' '-' | sed 's/^-*//;s/-*$//')
 
 # run <name> <outfile> <cmd...>: wall clock of the process measured by one python
 # process around fork/exec/wait (spawn overhead ~1 ms, same for both engines);
@@ -87,7 +93,7 @@ done
 
 mkdir -p "$RESULTS"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-OUT=$RESULTS/$STAMP-$ENGINE_NAME-$MNAME-$QUANT-t$THREADS-$(basename "$PROMPT" .txt).json
+OUT=$RESULTS/$STAMP-$ENGINE_NAME-$MNAME-$QUANT-t$THREADS-$(basename "$PROMPT" .txt)${LSUFFIX:+-llama-$LSUFFIX}.json
 LLAMA_COMMIT=$(git -C "$LLAMA_DIR" rev-parse HEAD)
 LLAMA_TAG=$(git -C "$LLAMA_DIR" describe --tags --exact-match 2>/dev/null || echo unknown)
 LLAMA_FLAGS=$(grep -E '^(CMAKE_BUILD_TYPE|CMAKE_C_FLAGS_RELEASE|GGML_METAL|GGML_BLAS|GGML_NATIVE|GGML_LLAMAFILE|GGML_CPU_REPACK|GGML_CPU_KLEIDIAI|GGML_ACCELERATE|BUILD_SHARED_LIBS):' \

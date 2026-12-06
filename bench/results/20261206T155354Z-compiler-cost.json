@@ -1,0 +1,600 @@
+{
+ "date_utc": "20261206T155354Z",
+ "runs": 3,
+ "statistic": "median",
+ "machine": {
+  "chip": "Apple M5 Max",
+  "ncpu": "18",
+  "os": "27.2"
+ },
+ "ggufc": {
+  "git": "2ee3909abb943e110ae4e3cf83740e03e8ea61c5-dirty",
+  "target": "host-neon.toml",
+  "ctx": 2048,
+  "cores": 1,
+  "cc": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+ },
+ "method": {
+  "convert_ms": "wall clock of ggufc convert (release build), output folder removed before each run",
+  "build_ms": "wall clock of make in the generated folder (compile and link, CFLAGS of the generated Makefile)",
+  "generated": "every .c, .h and .S file the converter writes; lines include blank and comment lines",
+  "text_bytes": "size -m, Section __text"
+ },
+ "converter_lines": {
+  "ggufc-arch": 865,
+  "ggufc-cli": 1173,
+  "ggufc-emit-c": 1149,
+  "ggufc-gguf": 723,
+  "ggufc-ir": 4668,
+  "ggufc-pack": 276
+ },
+ "models": [
+  {
+   "model": "smollm2-135m-instruct-f32.gguf",
+   "gguf_bytes": 539845664,
+   "convert_ms": 984.839291,
+   "build_ms": 577.311541,
+   "convert_ms_runs": [
+    1009.370208,
+    982.830792,
+    984.839291
+   ],
+   "build_ms_runs": [
+    582.047833,
+    577.177792,
+    577.311541
+   ],
+   "weights_bin_bytes": 540212224,
+   "m_ctx_bytes": 94912524,
+   "arena_bytes": 540675,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 326,
+     "bytes": 16027
+    },
+    "model.h": {
+     "lines": 102,
+     "bytes": 4006
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 19560,
+   "executable_text_bytes": 31644
+  },
+  {
+   "model": "smollm2-135m-instruct-q8_0.gguf",
+   "gguf_bytes": 144811040,
+   "convert_ms": 326.589208,
+   "build_ms": 517.601166,
+   "convert_ms_runs": [
+    324.155709,
+    326.589208,
+    344.00125
+   ],
+   "build_ms_runs": [
+    517.601166,
+    560.798542,
+    506.038042
+   ],
+   "weights_bin_bytes": 145177600,
+   "m_ctx_bytes": 94891016,
+   "arena_bytes": 519168,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 339,
+     "bytes": 19762
+    },
+    "model.h": {
+     "lines": 102,
+     "bytes": 4015
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 29440,
+   "executable_text_bytes": 41524
+  },
+  {
+   "model": "smollm2-135m-instruct-q4_k_m.gguf",
+   "gguf_bytes": 105454112,
+   "convert_ms": 219.387875,
+   "build_ms": 653.109458,
+   "convert_ms_runs": [
+    219.387875,
+    217.417625,
+    225.559459
+   ],
+   "build_ms_runs": [
+    653.109458,
+    652.395708,
+    667.608125
+   ],
+   "weights_bin_bytes": 105820672,
+   "m_ctx_bytes": 94894088,
+   "arena_bytes": 522240,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 336,
+     "bytes": 17467
+    },
+    "model.h": {
+     "lines": 102,
+     "bytes": 4019
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 40432,
+   "executable_text_bytes": 52516
+  },
+  {
+   "model": "qwen2.5-0.5b-instruct-f32.gguf",
+   "gguf_bytes": 1982079040,
+   "convert_ms": 3599.661084,
+   "build_ms": 1223.560083,
+   "convert_ms_runs": [
+    3599.661084,
+    3605.32075,
+    3596.319084
+   ],
+   "build_ms_runs": [
+    1220.370084,
+    1223.560083,
+    1224.2835
+   ],
+   "weights_bin_bytes": 1982589760,
+   "m_ctx_bytes": 51806220,
+   "arena_bytes": 1474563,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 332,
+     "bytes": 16976
+    },
+    "model.h": {
+     "lines": 104,
+     "bytes": 4131
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 22052,
+   "executable_text_bytes": 34132
+  },
+  {
+   "model": "qwen2.5-0.5b-instruct-q8_0.gguf",
+   "gguf_bytes": 531067968,
+   "convert_ms": 1191.804541,
+   "build_ms": 686.548834,
+   "convert_ms_runs": [
+    1192.74175,
+    1189.967209,
+    1191.804541
+   ],
+   "build_ms_runs": [
+    693.322625,
+    686.548834,
+    683.071917
+   ],
+   "weights_bin_bytes": 531578688,
+   "m_ctx_bytes": 51856904,
+   "arena_bytes": 1525248,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 345,
+     "bytes": 20258
+    },
+    "model.h": {
+     "lines": 104,
+     "bytes": 4140
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 32216,
+   "executable_text_bytes": 44296
+  },
+  {
+   "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+   "gguf_bytes": 397807680,
+   "convert_ms": 808.711667,
+   "build_ms": 773.46925,
+   "convert_ms_runs": [
+    808.711667,
+    816.443958,
+    807.285209
+   ],
+   "build_ms_runs": [
+    771.2735,
+    773.46925,
+    788.229625
+   ],
+   "weights_bin_bytes": 398318400,
+   "m_ctx_bytes": 51866632,
+   "arena_bytes": 1534976,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 342,
+     "bytes": 18401
+    },
+    "model.h": {
+     "lines": 104,
+     "bytes": 4144
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 41564,
+   "executable_text_bytes": 53644
+  },
+  {
+   "model": "llama-3.2-1b-instruct-f32.gguf",
+   "gguf_bytes": 4951088992,
+   "convert_ms": 8951.330291,
+   "build_ms": 397.667375,
+   "convert_ms_runs": [
+    9128.070583,
+    8951.330291,
+    8926.396375
+   ],
+   "build_ms_runs": [
+    397.667375,
+    395.080708,
+    398.151042
+   ],
+   "weights_bin_bytes": 4954700288,
+   "m_ctx_bytes": 136839180,
+   "arena_bytes": 2621443,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 326,
+     "bytes": 14808
+    },
+    "model.h": {
+     "lines": 102,
+     "bytes": 4020
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 19836,
+   "executable_text_bytes": 34152
+  },
+  {
+   "model": "llama-3.2-1b-instruct-q8_0.gguf",
+   "gguf_bytes": 1321082720,
+   "convert_ms": 2904.574416,
+   "build_ms": 1016.505875,
+   "convert_ms_runs": [
+    2913.808375,
+    2889.712958,
+    2904.574416
+   ],
+   "build_ms_runs": [
+    1023.619834,
+    1011.601167,
+    1016.505875
+   ],
+   "weights_bin_bytes": 1324694016,
+   "m_ctx_bytes": 136855560,
+   "arena_bytes": 2637824,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 339,
+     "bytes": 17503
+    },
+    "model.h": {
+     "lines": 102,
+     "bytes": 4030
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 29800,
+   "executable_text_bytes": 43200
+  },
+  {
+   "model": "llama-3.2-1b-instruct-q4_k_m.gguf",
+   "gguf_bytes": 807694176,
+   "convert_ms": 1535.964167,
+   "build_ms": 831.58725,
+   "convert_ms_runs": [
+    1536.294666,
+    1524.430417,
+    1535.964167
+   ],
+   "build_ms_runs": [
+    831.58725,
+    822.346292,
+    834.994792
+   ],
+   "weights_bin_bytes": 811305472,
+   "m_ctx_bytes": 136872968,
+   "arena_bytes": 2655232,
+   "generated": {
+    "kernels_generic.c": {
+     "lines": 696,
+     "bytes": 29897
+    },
+    "kernels_neon.c": {
+     "lines": 878,
+     "bytes": 45178
+    },
+    "main.c": {
+     "lines": 1361,
+     "bytes": 50720
+    },
+    "model.c": {
+     "lines": 333,
+     "bytes": 15964
+    },
+    "model.h": {
+     "lines": 102,
+     "bytes": 4034
+    },
+    "rt.c": {
+     "lines": 389,
+     "bytes": 13177
+    },
+    "rt.h": {
+     "lines": 25,
+     "bytes": 715
+    },
+    "tokenizer.c": {
+     "lines": 630,
+     "bytes": 22675
+    },
+    "unicode_flags.h": {
+     "lines": 515,
+     "bytes": 49901
+    },
+    "weights.S": {
+     "lines": 26,
+     "bytes": 642
+    }
+   },
+   "library_text_bytes": 34960,
+   "executable_text_bytes": 48360
+  }
+ ]
+}

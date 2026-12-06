@@ -23,3 +23,4 @@ tests/parity/llama_vocos
 tests/parity/llama_asr
 tests/parity/llama_vjev
 tests/parity/llama_asr_norepack
+bench/kernels/build/

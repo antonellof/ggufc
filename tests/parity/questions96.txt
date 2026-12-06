@@ -1,0 +1,96 @@
+What is the tallest mountain in Africa?
+Write a C function that returns the length of a string without using strlen.
+Explain in two sentences how a refrigerator keeps food cold.
+Give me a simple recipe for pancakes.
+The lighthouse keeper had not seen a ship in eleven days when
+The Industrial Revolution began in Britain in the late eighteenth century and
+def binary_search(items, target):\n    """Return the index of target in the sorted list items, or -1."""\n
+Napoli è una città affacciata sul golfo omonimo, famosa per
+How many bones are in the adult human body?
+Translate into Spanish: Where is the train station?
+Write a limerick about a cat who likes to cook.
+What is 144 divided by 12? Explain briefly.
+List four renewable sources of energy.
+Summarize the story of Cinderella in two sentences.
+Write a Python function that counts the vowels in a string.
+Why do leaves change colour in autumn?
+Give me one tip for sleeping better.
+What is the difference between weather and climate?
+Explain what a database index is to a beginner.
+Name the seven continents.
+She opened the old wooden box and found inside a letter dated
+In 1492, Christopher Columbus sailed west from Spain hoping to
+for (int i = 0; i < n; i++) {\n    sum +=
+Sound travels faster in water than in air because
+La Divina Commedia di Dante Alighieri è divisa in tre cantiche:
+Berlin ist die Hauptstadt Deutschlands und hat ungefähr
+UPDATE users SET last_login = NOW() WHERE
+The mitochondria is often called the powerhouse of the cell because
+The little dragon was afraid of the dark, so every night it
+Newton's second law of motion states that
+2, 4, 8, 16, 32, 64,
+La Torre Eiffel fue construida para la Exposición Universal de
+What causes the seasons on Earth?
+Write a JavaScript function that removes duplicates from an array.
+Explain in three sentences what inflation is.
+Suggest a name for a small bakery and explain why.
+How does a vaccine train the immune system?
+What is the boiling point of water in Fahrenheit?
+Translate into German: I would like a cup of coffee, please.
+Write a short poem about autumn rain.
+What is the square root of 225?
+List three famous paintings by Vincent van Gogh.
+Summarize the main idea of the theory of evolution in two sentences.
+Write a shell command that counts the lines in all .txt files in a folder.
+Why is the ocean salty?
+Give me a quick tip for writing a clear email.
+What is the difference between RAM and storage?
+Explain photosynthesis to a seven year old.
+Name five animals that live in the Arctic.
+The train left the station at midnight, and the only passenger was
+The Roman Empire reached its greatest extent under the emperor
+class Stack:\n    def __init__(self):\n
+Light from the Sun takes about eight minutes to reach the Earth, which means
+Il Rinascimento ebbe origine a Firenze nel quindicesimo secolo grazie a
+Die Alpen erstrecken sich über acht Länder, darunter
+CREATE TABLE books (\n    id INTEGER PRIMARY KEY,\n
+A black hole is a region of space where
+Every evening the old clockmaker wound all the clocks in his shop, except one that
+The water cycle consists of four main stages:
+A, B, C, D, E, F, G,
+Madrid es la capital de España y es conocida por
+What is the largest planet in the solar system?
+Write a Rust function that returns the maximum of a slice of integers.
+Explain in two sentences what a blockchain is.
+Give me three ideas for a rainy day at home.
+How do bees make honey?
+How many minutes are there in a day?
+Translate into Italian: The library opens at nine in the morning.
+Write a two line rhyme about the moon.
+If a train travels 60 kilometres in 45 minutes, what is its average speed?
+List three causes of the First World War.
+Summarize the plot of The Odyssey in two sentences.
+Write a Python function that checks whether a word is a palindrome.
+Why do we have time zones?
+Give me a tip for staying focused while studying.
+What is the difference between an atom and a molecule?
+Explain how a compass works.
+Name four instruments in a symphony orchestra.
+When the power went out across the city, the people on the fortieth floor
+The printing press, invented by Johannes Gutenberg around 1440,
+let total = prices.iter().map(|p| p * quantity).
+Earthquakes happen when the plates of the Earth's crust
+Venezia è costruita su più di cento isole collegate da
+Der Kölner Dom ist eine gotische Kathedrale, deren Bau
+git commit -m "
+The human heart has four chambers, which are
+The girl planted a single seed in the garden and, to everyone's surprise,
+Plate tectonics explains how the continents
+10, 20, 30, 40, 50,
+Los Andes son la cordillera más larga del mundo y atraviesan
+What is the chemical symbol for gold?
+Write a Python one-liner that sums the even numbers from 1 to 100.
+Explain in three sentences how the internet works.
+Give me a packing list for a weekend camping trip.
+How do airplanes stay in the air?
+The museum guard noticed that one of the statues had moved

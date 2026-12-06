@@ -1,0 +1,242 @@
+{
+ "run": "out/robot/run3",
+ "start": {
+  "brain": "ggufc image: 69746752 bytes model RAM, MMU on after 0.197 ms, 4 cores up after 0.353 ms",
+  "ears": "ggufc image: 24112136 bytes model RAM, MMU on after 12.859 ms, 1 core",
+  "legs": "ggufc image: no model, MMU on after 0.116 ms, 1 core"
+ },
+ "commands": 7,
+ "decision_ms": {
+  "min": 817,
+  "max": 921,
+  "median": 847
+ },
+ "turns": [
+  {
+   "heard": "Hey buddy, go get the red ball.",
+   "scene": "the red ball, 2.5 m ahead; the blue box, 4.2 m ahead; a person in a yellow shirt, 5.6 m ahead.",
+   "intent": "FETCH BALL",
+   "says": "On my way to the ball!",
+   "decision_ms": 921,
+   "ears": {
+    "turn": 1,
+    "seg": [
+     11520,
+     49920
+    ],
+    "heard": "Hey buddy, go get the red ball.",
+    "clauses": [
+     "On my way to the ball!"
+    ],
+    "logits_crc32": "00000000",
+    "vad_end_ms": 2934,
+    "heard_ms": 4317,
+    "first_clause_ms": 5240,
+    "first_audio_ms": 5404,
+    "done_ms": 6856,
+    "latency_ms": 2470,
+    "samples": 47104,
+    "dropped": 0,
+    "starved": 0
+   }
+  },
+  {
+   "heard": "Good job. Now go to the man in the yellow shirt.",
+   "scene": "the red ball, 0.4 m ahead; the blue box, 2.7 m to your right; a person in a yellow shirt, 3.5 m ahead.",
+   "intent": "GO PERSON",
+   "says": "I'm coming to you.",
+   "decision_ms": 875,
+   "ears": {
+    "turn": 2,
+    "seg": [
+     203200,
+     254720
+    ],
+    "heard": "Good job. Now go to the man in the yellow shirt.",
+    "clauses": [
+     "I'm coming to you."
+    ],
+    "logits_crc32": "00000000",
+    "vad_end_ms": 19458,
+    "heard_ms": 21210,
+    "first_clause_ms": 22087,
+    "first_audio_ms": 22212,
+    "done_ms": 23273,
+    "latency_ms": 2754,
+    "samples": 34816,
+    "dropped": 0,
+    "starved": 0
+   }
+  },
+  {
+   "heard": "Now go to the blue box.",
+   "scene": "the red ball, 1.3 m ahead; the blue box, 2.4 m to your right; a person in a yellow shirt, 0.8 m ahead.",
+   "intent": "GO BOX",
+   "says": "Heading to the box!",
+   "decision_ms": 847,
+   "ears": {
+    "turn": 3,
+    "seg": [
+     427200,
+     458880
+    ],
+    "heard": "Now go to the blue box.",
+    "clauses": [
+     "Heading to the box!"
+    ],
+    "logits_crc32": "00000000",
+    "vad_end_ms": 35835,
+    "heard_ms": 36910,
+    "first_clause_ms": 37758,
+    "first_audio_ms": 37882,
+    "done_ms": 39146,
+    "latency_ms": 2046,
+    "samples": 40960,
+    "dropped": 0,
+    "starved": 0
+   }
+  },
+  {
+   "heard": "Stop.",
+   "scene": "the red ball, 1.3 m to your left; the blue box, 1.8 m ahead; a person in a yellow shirt, 1.3 m to your left.",
+   "intent": "STOP",
+   "says": "Stopping.",
+   "decision_ms": 817,
+   "ears": {
+    "turn": 4,
+    "seg": [
+     499200,
+     514560
+    ],
+    "heard": "Stop.",
+    "clauses": [
+     "Stopping."
+    ],
+    "logits_crc32": "00000000",
+    "vad_end_ms": 42428,
+    "heard_ms": 43093,
+    "first_clause_ms": 43912,
+    "first_audio_ms": 44026,
+    "done_ms": 44760,
+    "latency_ms": 1597,
+    "samples": 24576,
+    "dropped": 0,
+    "starved": 0
+   }
+  },
+  {
+   "heard": "Turn left.",
+   "scene": "the red ball, 1.4 m to your left; the blue box, 1.4 m ahead; a person in a yellow shirt, 1.7 m to your left.",
+   "intent": "TURN LEFT",
+   "says": "Left turn ahead.",
+   "decision_ms": 826,
+   "ears": {
+    "turn": 5,
+    "seg": [
+     571200,
+     590080
+    ],
+    "heard": "Turn left.",
+    "clauses": [
+     "Left turn ahead."
+    ],
+    "logits_crc32": "00000000",
+    "vad_end_ms": 49282,
+    "heard_ms": 50216,
+    "first_clause_ms": 51044,
+    "first_audio_ms": 51166,
+    "done_ms": 52221,
+    "latency_ms": 1883,
+    "samples": 34816,
+    "dropped": 0,
+    "starved": 0
+   }
+  },
+  {
+   "heard": "Come back here, please.",
+   "scene": "the red ball, 1.2 m ahead; the blue box, 1.6 m to your right; a person in a yellow shirt, 1.6 m to your left.",
+   "intent": "COME BACK",
+   "says": "Right here, I'm coming!",
+   "decision_ms": 867,
+   "ears": {
+    "turn": 6,
+    "seg": [
+     667200,
+     698560
+    ],
+    "heard": "Come back here, please.",
+    "clauses": [
+     "Right here, I'm coming!"
+    ],
+    "logits_crc32": "00000000",
+    "vad_end_ms": 58802,
+    "heard_ms": 59858,
+    "first_clause_ms": 60727,
+    "first_audio_ms": 60854,
+    "done_ms": 62229,
+    "latency_ms": 2051,
+    "samples": 45056,
+    "dropped": 0,
+    "starved": 0
+   }
+  },
+  {
+   "heard": "Sit down.",
+   "scene": "the red ball, 4.9 m behind you; the blue box, 4.0 m behind you; a person in a yellow shirt, 5.4 m behind you.",
+   "intent": "SIT",
+   "says": "I'm sitting.",
+   "decision_ms": 825,
+   "ears": {
+    "turn": 7,
+    "seg": [
+     955200,
+     973440
+    ],
+    "heard": "Sit down.",
+    "clauses": [
+     "I'm sitting."
+    ],
+    "logits_crc32": "00000000",
+    "vad_end_ms": 79210,
+    "heard_ms": 80150,
+    "first_clause_ms": 80977,
+    "first_audio_ms": 81094,
+    "done_ms": 81824,
+    "latency_ms": 1883,
+    "samples": 24576,
+    "dropped": 0,
+    "starved": 0
+   }
+  }
+ ],
+ "body": {
+  "seconds": 105.0,
+  "steps": 5250,
+  "pos": [
+   0.252,
+   0.012,
+   0.201
+  ],
+  "yaw_deg": -176.8,
+  "fell": false,
+  "frames": 1051,
+  "sha256": "190ac8ff0620af1738b4b1db6fe5b0888241959aea4f536e37dd15cdaa0dc1f9",
+  "lockstep": false,
+  "wall_s": 105.08,
+  "objects": {
+   "ball": [
+    4.82,
+    -1.1
+   ],
+   "box": [
+    4.0,
+    -1.4
+   ],
+   "person": [
+    5.5,
+    1.2
+   ]
+  },
+  "log": []
+ }
+}

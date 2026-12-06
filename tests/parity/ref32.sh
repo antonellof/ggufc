@@ -8,23 +8,27 @@
 # <q>_norepack (repack off, flash attention off) calibrates the gate: compare.py
 # puts it through the same tests as a build.
 #   MODELS=<dir with the GGUF files> QUANTS="q8_0 q4_k_m" [ONLY="llama3.2"] ./ref32.sh
+# SET=96 builds the confirmation set instead (prompts96*.txt, 96 prompts written after the
+# gate was fixed, out/p96/): quantized references only, and only the top-1 ids of N and C.
 set -eu
 cd "$(dirname "$0")"
 PY=${PY:-../../.venv/bin/python}
 MODELS=${MODELS:-$HOME/Dev/ggufc-ref/models}
 QUANTS=${QUANTS:-q8_0}
+SET=${SET:-32}
+if [ "$SET" = 96 ]; then SKIP_F32=1; TOP1=--top1-only; else TOP1=; fi
 make -s llama_logits llama_logits_norepack
-for m in "smollm2 smollm2-135m-instruct prompts32.txt" "qwen2.5 qwen2.5-0.5b-instruct prompts32-qwen2.txt" "llama3.2 llama-3.2-1b-instruct prompts32-llama3.txt" "qwen3asr qwen3-asr-0.6b prompts32-qwen2.txt" "vjev vjev-0.8b prompts32-qwen35.txt"; do
+for m in "smollm2 smollm2-135m-instruct prompts$SET.txt" "qwen2.5 qwen2.5-0.5b-instruct prompts$SET-qwen2.txt" "llama3.2 llama-3.2-1b-instruct prompts$SET-llama3.txt" "qwen3asr qwen3-asr-0.6b prompts$SET-qwen2.txt" "vjev vjev-0.8b prompts$SET-qwen35.txt"; do
     set -- $m
     case " ${ONLY:-$1} " in *" $1 "*) ;; *) continue ;; esac
-    out=out/p32/$1
+    out=out/p$SET/$1
     [ -n "${SKIP_F32:-}" ] || $PY ref_logits.py --model "$MODELS/$2-f32.gguf" --tag f32 --prompts "$3" --out "$out" ${HIDDEN:+--hidden}
     for q in $QUANTS; do
         $PY ref_logits.py --model "$MODELS/$2-$q.gguf" --tag $q --prompts "$3" --out "$out"
         LLAMA_FLASH_ATTN=1 $PY ref_logits.py --model "$MODELS/$2-$q.gguf" --tag ${q}_alt --prompts "$3" --out "$out" \
-            --force-from $q --harness ./llama_logits_norepack
+            --force-from $q --harness ./llama_logits_norepack $TOP1
         $PY ref_logits.py --model "$MODELS/$2-$q.gguf" --tag ${q}_norepack --prompts "$3" --out "$out" \
-            --force-from $q --harness ./llama_logits_norepack
+            --force-from $q --harness ./llama_logits_norepack $TOP1
     done
 done
 echo "ref32 done"
