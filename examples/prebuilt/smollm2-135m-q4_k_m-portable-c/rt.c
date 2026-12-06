@@ -336,3 +336,54 @@ float erff(float x) {
     }
     return (float)(x < 0.0f ? -e : e);
 }
+
+/* atan in double for |t| <= tan(pi/12) = 0.2679: odd series to t^25, error below 1e-16. */
+static double m_atan_small(double t) {
+    const double z = t * t;
+    double p = 0.0;
+    for (int i = 25; i >= 3; i -= 2) p = (p + ((i & 2) ? -1.0 : 1.0) / i) * z;
+    return t + t * p;
+}
+
+/* atan in double: 1/t for |t| > 1, then the pi/6 rotation for t > tan(pi/12). */
+static double m_atan_d(double t) {
+    const int neg = t < 0.0;
+    double r = 0.0;
+    if (neg) t = -t;
+    int inv = t > 1.0;
+    if (inv) t = 1.0 / t;
+    if (t > 0.2679491924311227) {
+        const double s3 = 1.7320508075688772;
+        r = 0.5235987755982988 + m_atan_small((t * s3 - 1.0) / (t + s3));
+    } else {
+        r = m_atan_small(t);
+    }
+    if (inv) r = 1.5707963267948966 - r;
+    return neg ? -r : r;
+}
+
+float atan2f(float y, float x) {
+    const double pi = 3.141592653589793;
+    if (x != x || y != y) return x + y;
+    if (x == 0.0f && y == 0.0f) return 0.0f;
+    if (x - x != 0.0f || y - y != 0.0f) { /* infinities: by angle of the signs */
+        const double ax = x - x != 0.0f ? (x > 0 ? 1.0 : -1.0) : 0.0, ay = y - y != 0.0f ? (y > 0 ? 1.0 : -1.0) : 0.0;
+        if (ax != 0.0 && ay != 0.0) return (float)(ay * (ax > 0 ? pi / 4 : 3 * pi / 4));
+        if (ay != 0.0) return (float)(ay * pi / 2);
+        return x > 0 ? (y < 0 ? -0.0f : 0.0f) : (float)(y < 0 ? -pi : pi);
+    }
+    if (x == 0.0f) return (float)(y > 0 ? pi / 2 : -pi / 2);
+    const double a = m_atan_d((double)y / (double)x);
+    if (x > 0.0f) return (float)a;
+    return (float)(y < 0.0f ? a - pi : a + pi);
+}
+
+float acosf(float x) {
+    if (x != x || x > 1.0f || x < -1.0f) return (x - x) / (x - x); /* NaN */
+    double s = 1.0 - (double)x * (double)x;                       /* sqrt in double: */
+    double r = s > 0.0 ? (double)sqrtf((float)s) : 0.0;           /* float start, */
+    if (r > 0.0) r = 0.5 * (r + s / r);                           /* one Newton step */
+    if (x == 0.0f) return 1.5707963f;
+    const double a = m_atan_d(r / (double)x);
+    return (float)(x > 0.0f ? a : a + 3.141592653589793);
+}

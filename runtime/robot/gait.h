@@ -24,11 +24,13 @@
 typedef struct {
     float vx, yaw;   /* ramped commands */
     float phase;     /* 0 .. 1 */
+    float drop;      /* rear hips lowered by this much (sitting), m */
 } gait_t;
 
 static void gait_init(gait_t *g) {
     g->vx = g->yaw = 0.0f;
     g->phase = 0.0f;
+    g->drop = 0.0f;
 }
 
 static float gait_ramp(float v, float target, float step) {
@@ -54,10 +56,12 @@ static void gait_ik3(float x, float y, float z, float *hip, float *thigh, float 
     gait_ik(x, -sqrtf(y * y + z * z), thigh, calf);
 }
 
-/* one control step of dt seconds with commands vx (m/s) and yaw (rad/s, positive = left):
+/* one control step of dt seconds with commands vx (m/s) and yaw (rad/s, positive = left),
+ * the rear hips lowered by drop metres (ramped; 0.12 sits):
  * joint targets into q[12] (legs FL, FR, RL, RR; hip, thigh, calf) */
-static void gait_step(gait_t *g, float dt, float vx, float yaw, float q[12]) {
+static void gait_step_sit(gait_t *g, float dt, float vx, float yaw, float drop, float q[12]) {
     static const float phase0[4] = {0.0f, 0.5f, 0.5f, 0.0f}; /* diagonal pairs */
+    g->drop = gait_ramp(g->drop, drop, 0.25f * dt);
     static const float side[4] = {1.0f, -1.0f, 1.0f, -1.0f};  /* left +1 */
     static const float front[4] = {1.0f, 1.0f, -1.0f, -1.0f}; /* front +1 */
     g->vx = gait_ramp(g->vx, vx, GAIT_ACCEL * dt);
@@ -78,12 +82,12 @@ static void gait_step(gait_t *g, float dt, float vx, float yaw, float q[12]) {
             const float u = p / 0.5f;
             x = stride * 0.5f - stride * u;
             y = lateral * 0.5f - lateral * u;
-            z = -GAIT_HEIGHT;
+            z = -GAIT_HEIGHT + (k >= 2 ? g->drop : 0.0f);
         } else { /* swing: back to the start through an arc */
             const float u = (p - 0.5f) / 0.5f;
             x = -stride * 0.5f + stride * u;
             y = -lateral * 0.5f + lateral * u;
-            z = -GAIT_HEIGHT + amount * GAIT_LIFT * sinf(3.14159265f * u);
+            z = -GAIT_HEIGHT + (k >= 2 ? g->drop : 0.0f) + amount * GAIT_LIFT * sinf(3.14159265f * u);
         }
         gait_ik3(x, y, z, &q[3 * k], &q[3 * k + 1], &q[3 * k + 2]);
     }

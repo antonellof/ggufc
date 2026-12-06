@@ -19,5 +19,7 @@ float cosf(float x);
 float erff(float x);
 float log10f(float x);
 float log1pf(float x);
+float atan2f(float y, float x);
+float acosf(float x);
 
 #endif

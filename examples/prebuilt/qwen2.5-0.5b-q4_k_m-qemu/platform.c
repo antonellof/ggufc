@@ -17,7 +17,10 @@
  *                  starts a memory node of its own; bbping=AREA[,N] posts N events as
  *                  that area and prints the others' (a test of the sharing)
  *   talk=1         (voice agent) realtime voice chat: listen, answer, speak, repeat;
- *                  micfile=ADDR,N takes the microphone from N float32 16 kHz samples in RAM
+ *                  micfile=ADDR,N takes the microphone from N float32 16 kHz samples in RAM;
+ *                  with ears=1 and bb= the image is the robot's ears and voice: it posts
+ *                  what it heard (BB_HEARD) and speaks the reply another area posts
+ *                  (BB_SAY) instead of answering with its own chat model
  *   drive=ADDR     (decision models) drive the simulator on the console (drive.c,
  *                  tests/drive/sim.py): the reflex loop on one more CPU than the model's,
  *                  the model's core 0 on this one; the simulator writes each camera frame
@@ -46,7 +49,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef M_NO_MODEL /* an image with no model: an area of the blackboard only (M_AREA_*) */
+#define M_CORES 1
+#else
 #include "model.h"
+#endif
 #include "bb.h" /* the blackboard shared with other programs (bb=ADDR) */
 #ifdef M_SAY_SUB
 #include "say.h" /* the TTS model linked next to this one (chat + voice) */
@@ -83,10 +90,14 @@ SYSREG_READER(mpidr_el1)
 extern char __image_start[], __image_end[], __weights_start[], __weights_end[];
 extern char __stack_bottom[], __stack_top[];
 
+static bb *board; /* the blackboard (bb=ADDR), once checked */
+#ifndef M_NO_MODEL
+
 /* the model context: not zeroed at boot (section .noinit), m_init sets what is read */
 static m_ctx ctx __attribute__((section(".noinit")));
 static float logits[M_VOCAB] __attribute__((section(".noinit")));
 static int32_t ids[M_CTX] __attribute__((section(".noinit")));
+#endif
 
 /* ---- console: PL011 ---- */
 #ifdef M_UART_NS16550
@@ -437,12 +448,14 @@ static uint32_t crc32_update(uint32_t c, const unsigned char *p, size_t n) {
     return ~c;
 }
 
+#ifndef M_NO_MODEL
 static int add(int role, const char *text, int *n) {
     const int k = role >= 0 ? m_chat_prefix(role, ids + *n, M_CTX - *n) : m_tokenize(text, ids + *n, M_CTX - *n);
     if (k < 0) return k;
     *n += k;
     return 0;
 }
+#endif
 
 static int max_tokens = 256, shutdown_after, hash_mode;
 static uint64_t t_mmu, t_weights, t_first_answer_token;
@@ -1125,6 +1138,7 @@ static void hear_listen(int s) {
 
 #endif
 
+#ifndef M_NO_MODEL
 static void answer(const char *question, int cont) {
     static char piece[256];
 #ifdef M_SAY_SUB
@@ -1280,6 +1294,8 @@ static void answer(const char *question, int cont) {
 #endif
 }
 
+#endif
+
 #if defined(M_SAY_SUB) && defined(M_LISTEN_SUB)
 /* ---- talk=1: the realtime voice chat (as the hosted model -R), one cooperative loop ----
  * Listening: 20 ms frames from the capture source into the detector (talk_core.h); at
@@ -1419,6 +1435,8 @@ static int tk_prompt(const char *q, int *n, int n_end) {
     return 0;
 }
 
+static int ears_on;
+
 static void talk(void) {
     static float x[TALK_FRAME], pcm[SAY_MAX_PCM];
     static char heard[1024], buf[4096], piece[256];
@@ -1445,7 +1463,12 @@ static void talk(void) {
         puts_("talk=1: no audio output\n");
         return;
     }
-    puts_("talk: speech recognizer, chat, voice ready; listening after ");
+    if (ears_on && !board) {
+        puts_("ears=1: no blackboard (bb=ADDR)\n");
+        return;
+    }
+    puts_(ears_on ? "ears: speech recognizer and voice ready, replies come from the blackboard; listening after "
+                  : "talk: speech recognizer, chat, voice ready; listening after ");
     put_milli(us(t_entry, ticks()));
     puts_(" ms\n");
     vad_init(&v, AUD_MAX);
@@ -1492,8 +1515,15 @@ static void talk(void) {
         uint32_t rng = 1, crc = 0;
         uint64_t t_first = 0, t_clause = 0;
         int dry = 0;
+        uint64_t say_seen = 0, say_until = 0;
         tk_starved = 0;
-        if (tk_prompt(heard, &n, n_end) != 0 || m_eval(&ctx, ids, n, logits) != 0) {
+        if (ears_on) { /* post what was heard; the reply comes as BB_SAY */
+            bb_get(board, BB_SAY, buf, 1, &say_seen, 0, 0);
+            const uint64_t now = ms_since_entry(ticks()) * 1000u;
+            bb_put(board, BB_HEARD, heard, (uint32_t)hl, now);
+            bb_emit(board, BB_SPEECH, BB_EV_HEARD, heard, (uint32_t)(hl < BB_EVENT_TEXT ? hl : BB_EVENT_TEXT), now);
+            say_until = ticks() + freq * 8u; /* no reply in 8 s: listen again */
+        } else if (tk_prompt(heard, &n, n_end) != 0 || m_eval(&ctx, ids, n, logits) != 0) {
             puts_("talk: question too long\n");
             vad_reset(&v);
             tk_listen_start();
@@ -1516,6 +1546,27 @@ static void talk(void) {
                 const int k = say_step(pcm, SAY_MAX_PCM, &say_done);
                 if (k > 0) tk_play_pcm(pcm, k);
                 if (k < 0 || say_done) tts_on = 0;
+            } else if (!chat_done && ears_on) {
+                uint64_t c;
+                const int k = bb_get(board, BB_SAY, buf, (uint32_t)sizeof buf - 1, &c, 0, 0);
+                if (k > 0 && c != say_seen) {
+                    nb = k;
+                    putn(buf, k);
+                    bb_emit(board, BB_SPEECH, BB_EV_SAID, buf, (uint32_t)(k < BB_EVENT_TEXT ? k : BB_EVENT_TEXT), ms_since_entry(ticks()) * 1000u);
+                    chat_done = 1;
+                    int e;
+                    while ((e = clause_end(buf, nb)) > 0 || (nb > 0 && (e = nb))) {
+                        if (qt - qh < 64 && clause_clean(buf, e, cq[qt % 64], 512)) {
+                            if (!t_clause) t_clause = ticks();
+                            qt++;
+                        }
+                        for (int j = e; j < nb; j++) buf[j - e] = buf[j];
+                        nb -= e;
+                    }
+                } else if (ticks() > say_until) {
+                    puts_("[no reply]");
+                    chat_done = 1;
+                }
             } else if (!chat_done) {
                 const int32_t tok = m_sample(logits, &greedy, &rng);
                 if (hash_mode) crc = crc32_update(crc, (const unsigned char *)logits, sizeof logits);
@@ -1602,6 +1653,34 @@ static void talk(void) {
 }
 #endif
 
+#ifdef M_AREA_LEGS
+/* ---- the legs area (runtime/robot/legs_area.c): walking for the robot's body ---- */
+#include "rt.h"
+#define LEGS_SAY(t) (puts_("\x1b[1;32mlegs\x1b[0m "), puts_(t), puts_("\n"))
+static int legs_idle(void) {
+    for (uint64_t t = ticks() + freq / 20000; ticks() < t;) { /* 50 us between polls */
+    }
+    return 0; /* waits for the body as long as it takes */
+}
+#define LEGS_IDLE() legs_idle()
+#include "legs_area.c"
+#endif
+
+#ifdef M_AREA_BRAIN
+/* ---- the brain area (runtime/robot/brain_area.c): the chat model decides for the robot ---- */
+#include "rt.h"
+static int brain_on;
+#define BRAIN_PUTS(t) puts_(t)
+static int brain_idle(void) {
+    for (uint64_t t = ticks() + freq / 2000; ticks() < t;) { /* 0.5 ms between polls */
+    }
+    return 0;
+}
+#define BRAIN_IDLE() brain_idle()
+#define BRAIN_NOW_US() us(t_entry, ticks())
+#include "brain_area.c"
+#endif
+
 static uint64_t parse_hex(const char *s, const char **end) {
     uint64_t v = 0;
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
@@ -1617,7 +1696,6 @@ static uint64_t parse_hex(const char *s, const char **end) {
 /* ---- the blackboard (bb=ADDR): memory shared with other images and the host ---- */
 static uint64_t bb_addr;
 static int bbping_area = -1, bbping_n = 50;
-static bb *board;
 static const char *const area_name[BB_AREAS] = {"speech", "cortex", "vision", "motor", "body"};
 
 /* bb=ADDR: in a device tree memory node that is not RAM, 2 MiB aligned; mapped to its end */
@@ -1723,6 +1801,9 @@ static const char *parse_bootargs(void) {
         if (prefix(s, "max_tokens=")) max_tokens = parse_int(s + 11);
         if (prefix(s, "shutdown=1")) shutdown_after = 1;
         if (prefix(s, "hash=1")) hash_mode = 1;
+#ifdef M_AREA_BRAIN
+        if (prefix(s, "brain=1")) brain_on = 1;
+#endif
         if (prefix(s, "bb=")) {
             const char *e;
             bb_addr = parse_hex(s + 3, &e);
@@ -1756,6 +1837,7 @@ static const char *parse_bootargs(void) {
 #endif
 #if defined(M_SAY_SUB) && defined(M_LISTEN_SUB)
         if (prefix(s, "talk=1")) talk_on = 1;
+        if (prefix(s, "ears=1")) ears_on = 1;
         if (prefix(s, "micfile=")) {
             const char *e;
             mic_addr = parse_hex(s + 8, &e);
@@ -1852,7 +1934,9 @@ void m_platform_main(const unsigned char *dtb, uint64_t entry_ticks) {
 
 /* The main core's work: start the workers, then answer. */
 static void run_main(void) {
+#ifndef M_NO_MODEL
     static char line[1024];
+#endif
     main_mpidr = self_mpidr();
 #if M_CORES > 1
     if (start_cores() != 0) {
@@ -1861,8 +1945,12 @@ static void run_main(void) {
     }
 #endif
     puts_("ggufc image: ");
+#ifdef M_NO_MODEL
+    puts_("no model, MMU on after ");
+#else
     put_u64(M_RAM_BYTES);
     puts_(" bytes model RAM, MMU on after ");
+#endif
     put_milli(us(t_entry, t_mmu));
     puts_(" ms, ");
     put_u64(M_CORES);
@@ -1895,6 +1983,33 @@ static void run_main(void) {
             puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
         }
     }
+#ifdef M_NO_MODEL /* the chat's helpers, unused here */
+    (void)getc_, (void)crc32_update, (void)t_first_answer_token, (void)moved_from, (void)stack_used, (void)conv;
+#endif
+#ifdef M_AREA_LEGS
+    if (!board) {
+        halt("legs: no blackboard (bb=ADDR)\n");
+        return;
+    }
+    legs_area(board);
+    psci_system_off();
+    puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+    for (;;) __asm__ volatile("wfe");
+#endif
+#ifdef M_AREA_BRAIN
+    if (brain_on) {
+        if (!board) {
+            halt("brain=1: no blackboard (bb=ADDR)\n");
+            return;
+        }
+        puts_("\x1b[1;35mbrain\x1b[0m ");
+        brain_area(board, &ctx);
+        psci_system_off();
+        puts_(has_psci ? "ggufc: PSCI SYSTEM_OFF returned\n" : "ggufc: no PSCI to power off, halted\n");
+        for (;;) __asm__ volatile("wfe");
+    }
+#endif
+#ifndef M_NO_MODEL
 #ifdef M_SAY_SUB
     audio_ok = snd_init() == 0;
     puts_(audio_ok ? "audio: virtio-sound, " : "audio: none (no virtio-sound device)\n");
@@ -2010,4 +2125,5 @@ static void run_main(void) {
             answer(line, 1);
         }
     }
+#endif
 }

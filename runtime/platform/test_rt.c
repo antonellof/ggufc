@@ -12,6 +12,8 @@
 float m_rt_sqrtf(float);
 float m_rt_expf(float);
 float m_rt_sinf(float);
+float m_rt_atan2f(float, float);
+float m_rt_acosf(float);
 float m_rt_cosf(float);
 float m_rt_erff(float);
 float m_rt_log10f(float);
@@ -72,6 +74,25 @@ int main(void) {
                      m_rt_erff(10.0f) == 1.0f && m_rt_erff(-10.0f) == -1.0f && isnan(m_rt_sinf(NAN)) && isnan(m_rt_erff(NAN));
     const int sl = m_rt_strlen("") == 0 && m_rt_strlen("abc") == 3 && m_rt_strlen("\xc3\xa9\n") == 3;
     printf("strlen: %s\n", sl ? "ok" : "wrong");
+    /* atan2f over angles and radii, acosf over [-1, 1]: within 1 ulp of the double result */
+    double aw = 0.0;
+    long na = 0;
+    for (long i = 0; i <= 200000; i++) {
+        const double ang = -3.14159 + 6.28318 * (double)i / 200000.0, rad = exp(-20.0 + 40.0 * (double)((i * 7919) % 200000) / 200000.0);
+        const float y = (float)(rad * sin(ang)), x = (float)(rad * cos(ang));
+        const double ref = atan2((double)y, (double)x), got = (double)m_rt_atan2f(y, x);
+        const double u = fabs(ref - got) / (nextafterf(fabsf((float)ref), INFINITY) - fabsf((float)ref) + 1e-45);
+        if (u > aw) aw = u;
+        const float c = -1.0f + 2.0f * (float)i / 200000.0f;
+        const double rc = acos((double)c), gc = (double)m_rt_acosf(c);
+        const double uc = fabs(rc - gc) / (nextafterf((float)rc, INFINITY) - (float)rc);
+        if (uc > aw) aw = uc;
+        na += 2;
+    }
+    const int inv = aw <= 1.0 && m_rt_atan2f(0.0f, -1.0f) == (float)M_PI && m_rt_atan2f(1.0f, 0.0f) == (float)(M_PI / 2) &&
+                    m_rt_acosf(1.0f) == 0.0f && isnan(m_rt_acosf(2.0f)) && isnan(m_rt_atan2f(NAN, 1.0f));
+    printf("atan2f, acosf: %ld values, max error %.2f ulp\n", na, aw);
+    fails += !inv;
     const int ok = trig && sl && fails == 0 && nf == 0 && worst <= 2 && m_rt_expf(-200.0f) == 0.0f && isinf(m_rt_expf(100.0f));
     printf(ok ? "PASS\n" : "FAIL\n");
     return !ok;

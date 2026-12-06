@@ -113,6 +113,19 @@ typedef struct {
 
 typedef char bb_event_is_8_byte_sized[sizeof(bb_event) % 8 == 0 ? 1 : -1];
 typedef char bb_motion_fits[sizeof(bb_motion) <= BB_TEXT && sizeof(bb_pose) <= BB_TEXT ? 1 : -1];
+#define BB_OBJECTS 8
+typedef struct { /* BB_SCENE: what is where, world frame (x forward from the start, y left) */
+    uint64_t step;   /* the pose step it was seen at */
+    uint32_t n;      /* objects */
+    uint32_t source; /* BB_SCENE_EYES or BB_SCENE_SIM (the simulator's truth, a stand-in) */
+    struct {
+        char name[16]; /* "ball", "box", "person" */
+        float x, y, z;
+        float pad;
+    } obj[BB_OBJECTS];
+} bb_scene;
+enum { BB_SCENE_EYES, BB_SCENE_SIM };
+typedef char bb_scene_fits[sizeof(bb_scene) <= BB_TEXT ? 1 : -1];
 typedef char bb_ring_is_power_of_two[(BB_RING & (BB_RING - 1)) == 0 ? 1 : -1];
 
 static inline void bb_copy(volatile unsigned char *d, const volatile unsigned char *s, size_t n) {

@@ -28,7 +28,9 @@ FRAME = 256          # head camera frame size (the vision area's input)
 CONTROL_DT = 0.02    # 50 Hz control
 FRAME_EVERY = 5      # control steps per camera frame (10 Hz)
 BB_MOTOR, BB_BODY = 3, 4
+BB_HEARD, BB_SAY, BB_INTENT, BB_SCENE = 0, 2, 3, 4
 BB_MOTION, BB_POSE, BB_FRAME = 6, 7, 8
+BB_SCENE_SIM = 1
 BB_EV_NOTE, BB_EV_SAW, BB_EV_DID = 0, 3, 4
 
 
@@ -41,6 +43,14 @@ class Pose(ctypes.Structure):
 class Motion(ctypes.Structure):
     _fields_ = [("for_step", ctypes.c_uint64), ("q", ctypes.c_float * 12), ("kp", ctypes.c_float * 12),
                 ("kd", ctypes.c_float * 12), ("tau", ctypes.c_float * 12)]
+
+
+class Obj(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char * 16), ("x", ctypes.c_float), ("y", ctypes.c_float), ("z", ctypes.c_float), ("pad", ctypes.c_float)]
+
+
+class Scene(ctypes.Structure):
+    _fields_ = [("step", ctypes.c_uint64), ("n", ctypes.c_uint32), ("source", ctypes.c_uint32), ("obj", Obj * 8)]
 
 
 def load_bb(lib_path, bb_path):
@@ -76,7 +86,7 @@ def build(menagerie):
     person.add_geom(name="head", type=G.mjGEOM_SPHERE, pos=[0, 0, 1.68], size=[0.12, 0, 0], rgba=[0.88, 0.7, 0.55, 1])
     # head camera on the front of the base, looking forward and a little down
     spec.body("base").add_camera(name="head", pos=[0.30, 0, 0.06], xyaxes=[0, -1, 0, 0.17, 0, 0.98], fovy=75)
-    spec.visual.global_.offwidth, spec.visual.global_.offheight = 1280, 720
+    spec.visual.global_.offwidth, spec.visual.global_.offheight = 1920, 1080
     return spec.compile()
 
 
@@ -86,7 +96,10 @@ def main():
     ap.add_argument("--seconds", type=float, default=10.0)
     ap.add_argument("--lockstep", action="store_true")
     ap.add_argument("--video")
+    ap.add_argument("--video-size", default="720x480", help="WxH of the tracking view (the head camera goes beside it)")
     ap.add_argument("--json")
+    ap.add_argument("--intents", default="", help="T:INTENT,... write INTENT at simulated time T (a stand-in for the brain)")
+    ap.add_argument("--heard", default="", help="T:TEXT|T:TEXT... write TEXT as heard at simulated time T (a stand-in for the ears)")
     ap.add_argument("--menagerie", default=os.environ.get("GGUFC_MENAGERIE", ""))
     ap.add_argument("--lib", default=os.environ.get("GGUFC_BBLIB", "libbb.so"))
     a = ap.parse_args()
@@ -104,15 +117,23 @@ def main():
     eye = mujoco.Renderer(m, FRAME, FRAME)
     video = None
     if a.video:
-        view = mujoco.Renderer(m, 480, 720)
+        vw, vh = (int(v) for v in a.video_size.split("x"))
+        view = mujoco.Renderer(m, vh, vw)
         inset = mujoco.Renderer(m, FRAME, FRAME)  # its own: the frames sent to the brain stay the same with or without a video
         cam = mujoco.MjvCamera()
         cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
         cam.trackbodyid = base
-        cam.distance, cam.azimuth, cam.elevation = 2.2, -140, -22
-        video = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "976x480",
+        cam.distance, cam.azimuth, cam.elevation = 4.2, -125, -36
+        video = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{vw + FRAME}x{vh}",
                                   "-r", "25", "-i", "-", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", a.video], stdin=subprocess.PIPE)
-    pose, motion = Pose(), Motion()
+    pose, motion, scene = Pose(), Motion(), Scene()
+    objs = [(n, mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)) for n in ("ball", "box", "person")]
+    scene.n, scene.source = len(objs), BB_SCENE_SIM
+    for i, (n, _) in enumerate(objs):
+        scene.obj[i].name = n.encode()
+    intents = sorted([(float(t), BB_INTENT, x) for t, x in (e.split(":", 1) for e in a.intents.split(",") if e)] +
+                     [(float(t), BB_HEARD, x) for t, x in (e.split(":", 1) for e in a.heard.split("|") if e)])
+    log = []
     cnt = ctypes.c_ulonglong(0)
     h = hashlib.sha256()
     kp = np.zeros(12); kd = np.zeros(12); qt = d.qpos[7:19].copy(); ff = np.zeros(12)
@@ -147,6 +168,14 @@ def main():
                     contact[i] += fr[0]  # normal force, N
         pose.contact[:] = contact
         pose.fallen = int(fallen)
+        while intents and d.time >= intents[0][0] - 1e-9:
+            t_, slot_, x_ = intents.pop(0)
+            lib.bbl_put(b, slot_, x_.encode(), len(x_), int(d.time * 1e6))
+            log.append([round(d.time, 2), "intent" if slot_ == BB_INTENT else "heard", x_])
+        scene.step = k
+        for i, (_, bid) in enumerate(objs):
+            scene.obj[i].x, scene.obj[i].y, scene.obj[i].z = d.xpos[bid]
+        lib.bbl_put(b, BB_SCENE, ctypes.byref(scene), ctypes.sizeof(scene), int(d.time * 1e6))
         h.update(bytes(pose))
         lib.bbl_put(b, BB_POSE, ctypes.byref(pose), ctypes.sizeof(pose), int(d.time * 1e6))
         if k % FRAME_EVERY == 0:
@@ -159,9 +188,9 @@ def main():
             big = view.render()
             inset.update_scene(d, camera="head")
             small = inset.render()
-            frame = np.zeros((480, 976, 3), np.uint8)
-            frame[:, :720] = big
-            frame[112:368, 720:976] = small
+            frame = np.zeros((vh, vw + FRAME, 3), np.uint8)
+            frame[:, :vw] = big
+            frame[:FRAME, vw:] = small
             video.stdin.write(frame.tobytes())
         if k == steps:
             break
@@ -187,6 +216,7 @@ def main():
             ahead = (k + 1) * CONTROL_DT - (time.monotonic() - t0)
             if ahead > 0:
                 time.sleep(ahead)
+    lib.bbl_emit(b, BB_BODY, BB_EV_NOTE, b"body down", 9, int(d.time * 1e6))
     if video is not None:
         video.stdin.close()
         video.wait()
@@ -194,7 +224,8 @@ def main():
     yaw = math.degrees(math.atan2(2 * (w_ * z_ + x_ * y_), 1 - 2 * (y_ * y_ + z_ * z_)))
     out = {"seconds": a.seconds, "steps": steps, "pos": [round(float(v), 3) for v in d.qpos[0:3]], "yaw_deg": round(yaw, 1),
            "fell": fell, "frames": steps // FRAME_EVERY + 1, "sha256": h.hexdigest(), "lockstep": a.lockstep,
-           "wall_s": round(time.monotonic() - t0, 2)}
+           "wall_s": round(time.monotonic() - t0, 2),
+           "objects": {n: [round(float(v), 2) for v in d.xpos[bid][:2]] for n, bid in objs}, "log": log}
     print(json.dumps(out))
     if a.json:
         json.dump(out, open(a.json, "w"))

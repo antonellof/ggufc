@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
         last_step = pose.step;
         memset(&mo, 0, sizeof mo);
         mo.for_step = pose.step;
-        gait_step(&g, dt > 0 ? dt : 0.02f, k >= 0 ? st[k][1] : 0.0f, k >= 0 ? st[k][2] : 0.0f, mo.q);
+        gait_step_sit(&g, dt > 0 ? dt : 0.02f, k >= 0 ? st[k][1] : 0.0f, k >= 0 ? st[k][2] : 0.0f, 0.0f, mo.q);
         for (int j = 0; j < BB_JOINTS; j++) {
             mo.kp[j] = GAIT_KP;
             mo.kd[j] = GAIT_KD;
