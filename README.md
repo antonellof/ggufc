@@ -53,8 +53,8 @@ It is not a general inference engine: it supports a short list of models, and do
 
 | Application | What GGUFC brings | Status |
 |---|---|---|
-| **Devices that boot into the model** (kiosk, industrial panel, robot, offline assistant on an Arm board) | The boot loader starts the model as the kernel: no Linux to boot or maintain, one image to update | Works in QEMU, directly and through stock U-Boot; board run pending |
-| **Voice and vision on the device** (voice assistant, camera that decides) | Speech recognition, chat, speech output and vision models compiled into one program with static memory | Works hosted and as a kernel image in QEMU |
+| **Devices that boot into the model** (kiosk, industrial panel, robot, offline assistant on an Arm board) | The boot loader starts the model as the kernel: no Linux to boot or maintain, one image to update | Works in QEMU, directly and through stock U-Boot; board run pending ([video](https://youtu.be/tds7e9E7x6A)) |
+| **Voice and vision on the device** (voice assistant, camera that decides) | Speech recognition, chat, speech output and vision models compiled into one program with static memory | Works hosted and as a kernel image in QEMU: voice chat ([video](https://youtu.be/tds7e9E7x6A)), voice agent ([video](https://youtu.be/cxrSwWr6oBE)), driving ([video](https://youtu.be/2g4YEBnGS2Y)) |
 | **Robots with several models** | One model per task (hearing, thinking, seeing, moving), each its own image, sharing one memory | Shared memory works across QEMU images; the robot is in progress |
 | **Air-gapped or security-sensitive systems** | No file parser, no network stack, no heap at run time: a small attack surface to audit | Holds for every build |
 | **Certified or regulated products** | Memory sized at compile time, fixed loops, byte-identical output for the same model and target | Holds for every build |
@@ -121,9 +121,9 @@ No Rust? [`examples/prebuilt`](examples/prebuilt) has generated projects for Smo
 |---|---|
 | Architectures | `llama`, `qwen2`, `qwen3` (Qwen3-ASR's decoder), `qwen35` (Qwen3.5 hybrid DeltaNet + attention) |
 | Weights | F32, Q8_0, Q4_K_M |
-| Models tested | SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B; Qwen3-ASR-0.6B (speech in), Soprano-80M (speech out), Vision-Jev 0.8B (vision) |
+| Models tested | SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B; Qwen3-ASR-0.6B (speech in, [video](https://youtu.be/cxrSwWr6oBE)), Soprano-80M (speech out, [video](https://youtu.be/oD9o6qEKD7Y)), Vision-Jev 0.8B (vision, [video](https://youtu.be/2g4YEBnGS2Y)) |
 | Hosted targets | portable C, Apple silicon (NEON), Cortex-A76 class with dotprod |
-| Kernel image | QEMU `virt` (directly and through stock U-Boot), Raspberry Pi 4 and RK3588 profiles (tested in QEMU, not yet on hardware) |
+| Kernel image | QEMU `virt` (directly and through stock U-Boot, [video](https://youtu.be/tds7e9E7x6A)), Raspberry Pi 4 and RK3588 profiles (tested in QEMU, not yet on hardware) |
 | Multicore | fixed work split per core, bit identical at any core count; threads hosted, PSCI in the image |
 | Checked against llama.cpp | all F32, Q8_0 and Q4_K_M builds of the three chat models pass ([Correctness](docs/correctness.md)) |
 
