@@ -5,8 +5,8 @@ on:
   push:
     branches: [main]
     paths: [site/**, docs/*.svg, docs/*.gif, .github/workflows/pages.yml]
-  release:
-    types: [published]
+  # no release trigger: the github-pages environment deploys from main only (a tag is
+  # rejected), and the site reads the releases from the GitHub API in the browser
   workflow_dispatch:
 
 permissions:
